@@ -44,7 +44,7 @@ typedef struct {
     Print print[PRINTS]; Spot spot[SPOTS]; int prints, spots, side; V was; float odo, soak;         /* passos do jogador */
     float splash, since; u32 look; struct { u32 at, sum; } ghost[GHOSTS]; int queued[3], busy; float shown; Skin skin[PAINTED];         /* respingo pedido neste quadro; tempo desde o último; onde está a busca de texturas */
 } State;
-typedef struct { int mode, stay; State *s; int friendly, let; float lost[3]; } Gore;       /* opções GORE, BODIES e FRIENDLY FIRE; let = este golpe vale contra a equipe */
+typedef struct { int mode, stay; State *s; int friendly, let; float lost[3]; int used; } Gore;       /* opções GORE, BODIES e FRIENDLY FIRE; let = este golpe vale contra a equipe */
 
 #define GORE 0xDF3CD0
 #define ALLOC 0xD60B48
@@ -52,6 +52,7 @@ typedef struct { int mode, stay; State *s; int friendly, let; float lost[3]; } G
 #define BLAST 0x7CFB60
 #define PUNCH 0x7D01F0
 #define SQUAD 0x2D1988
+#define PEOPLE 0x2D1980
 #define BOOM 0x7D2A90
 #define GAME 0x2D45D4
 #define RELEASE 0x7A1E90
@@ -510,9 +511,22 @@ static int allow(Gore *g, u8 *m, u32 p, int mine)
     if (!mate(m, p)) return 1;
     if (g->friendly != 1 || !mine || I(p+0x384) || !spare(m, p)) return 0;
     if (F(p+0x2F0) > 100) F(p+0x2F0) = 100;
-    g->let = 1;
+    g->let = g->used = 1;
     return 1;
 }
+/* O jogo tem duas listas de mortos, os que caem e os que já pararam, com 8 lugares cada. Cheia a lista, ele retira um,
+   mas nunca um aliado: com 8 aliados mortos não acha ninguém e trava. Aliado morto passa a contar como inimigo morto */
+static void bury(Gore *g, u8 *m)
+{
+    u32 all = I(PEOPLE), at; int i, k;
+    if (!g->used || !all) return;
+    for (k = 0; k < 2; k++) {
+        at = all + 0x79C0 + 16*k;
+        if (I(at+4) > 64 || !I(at+12)) continue;
+        for (i = 0; i < (int)I(at+4); i++) { u32 p = I(I(at+12) + 4*i); if (p && I(p+0xC4) == 1 && I(p+0x384) && !I(p+0x39C)) I(p+0x39C) = 1; }
+    }
+}
+
 /* O jogo não conta com a morte da equipe: a vaga continua no morto, que fica sem inteligência, e o jogo trava quando outro
    companheiro o consulta. Aqui a vaga é esvaziada na hora. O jogo cria um substituto em toda vaga vazia cujo registro
    tem 1 em +24h; o 2 o segura por 15 segundos, ou até 60 se o jogador estiver vendo o lugar onde ele nasce */
@@ -723,7 +737,7 @@ static void fly(State *s, Guest *c, u8 *m, u8 *b, Piece *q, float dt)
 void tick(Guest *c, u8 *m, u8 *b)
 {
     Gore *g = (Gore *)(b + GORE); State *s = g->s; float now = F(I(GAME)+0x20), dt; int i, k;
-    refill(g, m);
+    bury(g, m); refill(g, m);
     if (!s || now == s->clock) return;
     dt = now - s->clock; s->clock = now;
     if (dt < 0 || dt > 2 || g->stay != 1) for (i = 0; i < GHOSTS; i++) vanish(s, i);
