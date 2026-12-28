@@ -44,7 +44,7 @@ void step(Guest *c, u8 *m, u8 *b)
         if (w->state || w->flight || w->held) drop(w, m);
         ((Fn)(b + STEP))(c, m); return;
     }
-    z = down('Z') < 0; press = z && !w->key; w->key = z;
+    z = down(0x11) < 0; press = z && !w->key; w->key = z;
     sp = down(' ') < 0; leap = sp && !w->space; w->space = sp;
     eye = P(p+0x100); look = P(p+0xF0); ahead = flat(look);
     wish = add(mul(ahead, F(ctl+0xF8)), flat(P(p+0xD0)), -F(ctl+0xF0));

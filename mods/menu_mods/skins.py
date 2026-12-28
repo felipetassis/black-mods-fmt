@@ -7,8 +7,8 @@ import math, random, struct
 
 DXT5 = 0x0F
 # Ordem do menu. A letra é o fim da extensão do arquivo: bg1_ak5.dg é a dourada.
-SKINS = [("SILVER", "b"), ("GOLD", "g"), ("LAVA", "l"), ("ICE", "i"),
-         ("NEON", "n"), ("CAMO", "c"), ("BLACK CHROME", "k")]
+SKINS = [("PRATA", "b"), ("OURO", "g"), ("LAVA", "l"), ("GELO", "i"),
+         ("NEON", "n"), ("CAMUFLADA", "c"), ("CROMO PRETO", "k")]
 SIZE = 256  # os desenhos se repetem a cada 256 pontos
 
 
@@ -120,8 +120,8 @@ def chrome(i, light, edge, art):
 
 
 # pintura, quanto do reflexo do jogo sobra, e quanto pinta fora do metal
-PAINT = {"GOLD": (gold, 1, 0), "LAVA": (lava, .35, .25), "ICE": (ice, .8, .2), "NEON": (neon, .3, .35),
-         "CAMO": (camo, .25, .85), "BLACK CHROME": (chrome, 1, 0)}
+PAINT = {"OURO": (gold, 1, 0), "LAVA": (lava, .35, .25), "GELO": (ice, .8, .2), "NEON": (neon, .3, .35),
+         "CAMUFLADA": (camo, .25, .85), "CROMO PRETO": (chrome, 1, 0)}
 
 
 def make_art():

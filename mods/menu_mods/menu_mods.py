@@ -3,44 +3,44 @@
 Usado por instalar.py. Põe tudo numa seção nova do programa, a .skin:
 - MODS vira uma entrada do menu Options, uma página do menu de pausa e uma aba do F10;
 - as opções são guardadas no black.toml;
-- WEAPON SKIN escolhe o arquivo da arma: bg1_xxx.db vira bg1_xxx.dg, .dl e assim por
+- PINTURA DA ARMA escolhe o arquivo da arma: bg1_xxx.db vira bg1_xxx.dg, .dl e assim por
   diante, conforme a lista SKINS de skins.py;
-- ONE SHOT KILL: em ON, o tiro do jogador que causa dano mata. Em BLAST, também explode
+- MATAR COM 1 TIRO: em LIGADO, o tiro do jogador que causa dano mata. Em EXPLOSIVO, também explode
   no ponto do acerto, arremessa o corpo e não fere o jogador;
-- GRENADE RAIN: granadas infinitas para o jogador, com o dobro do raio e do dano e mais quatro
+- CHUVA DE GRANADAS: granadas infinitas para o jogador, com o dobro do raio e do dano e mais quatro
   explosões em volta. A granada dele não o fere;
-- ENEMY COUNT: em X2, cada inimigo criado ganha uma cópia ao lado; em X3, duas. O jogo só aceita 16
+- MAIS INIMIGOS: em X2, cada inimigo criado ganha uma cópia ao lado; em X3, duas. O jogo só aceita 16
   personagens vivos por vez; as cópias param em 12, para sobrar vaga aos inimigos da missão;
-- INFINITE AMMO: em ON, a reserva do jogador nunca acaba, mas ele recarrega. Em NO RELOAD, o
-  pente também fica cheio. As granadas são da GRENADE RAIN;
-- NO RECOIL: a câmera do jogador não sobe e cada bala vai no centro da mira. A escopeta continua
+- BALA INFINITA: em LIGADO, a reserva do jogador nunca acaba, mas ele recarrega. Em SEM RECARGA, o
+  pente também fica cheio. As granadas são da CHUVA DE GRANADAS;
+- SEM RECUO: a câmera do jogador não sobe e cada bala vai no centro da mira. A escopeta continua
   espalhando os chumbos;
-- JUMP: em ON, o Espaço faz o jogador pular 1 metro. O jogo já tem velocidade vertical e
-  gravidade para as quedas; o pulo só dá o impulso para cima. Em DOUBLE, um segundo toque no ar
+- PULO: em LIGADO, o Espaço faz o jogador pular 1 metro. O jogo já tem velocidade vertical e
+  gravidade para as quedas; o pulo só dá o impulso para cima. Em DUPLO, um segundo toque no ar
   pula de novo, uma vez até pousar;
-- SPRINT: em ON, segurar Shift indo para a frente deixa o jogador 60% mais rápido. Agachar, mirar
+- CORRIDA: em LIGADO, segurar Shift indo para a frente deixa o jogador 60% mais rápido. Agachar, mirar
   ou atirar interrompe a corrida;
-- FIRE RATE: as armas do jogador atiram 2 ou 3 vezes mais rápido;
-- ALL WEAPONS: as teclas de trocar de arma passam por todas as armas do jogo, com o pente cheio. O
+- TIRO VELOZ: as armas do jogador atiram 2 ou 3 vezes mais rápido;
+- TODAS AS ARMAS: as teclas de trocar de arma passam por todas as armas do jogo, com o pente cheio. O
   pedido é o mesmo de pegar uma arma do chão. O instalar.py põe em cada fase as armas que faltam;
-- HEALTH: em INFINITE, o jogador não leva dano. Em PER KILL, cada inimigo morto por ele devolve 20
+- VIDA: em INFINITA, o jogador não leva dano. Em POR MORTE, cada inimigo morto por ele devolve 20
   pontos, até o máximo da fase;
-- X-RAY: os inimigos vivos aparecem através das paredes. Eles são desenhados na faixa de
+- RAIO X: os inimigos vivos aparecem através das paredes. Eles são desenhados na faixa de
   profundidade mais próxima da câmera; só o jogador e a arma dele ficam na frente;
-- NO CLIP: em ON, o jogador voa para onde mira e atravessa tudo, sem gravidade. Shift acelera, Espaço
+- VOAR: em LIGADO, o jogador voa para onde mira e atravessa tudo, sem gravidade. Shift acelera, Espaço
   sobe e B para ou retoma o voo. Usa o modo sem colisão que o jogo já tem para as cenas prontas;
-- SPIDER: segurar Z lança uma teia até a parede da mira. Em ON, ela puxa o jogador; em SWING, vira uma
-  corda e ele balança. Soltar Z mantém o embalo e o Espaço salta. As contas e o desenho ficam em web.c;
-- GORE: em BLOOD, os inimigos atingidos soltam jatos de sangue, que marca paredes e chão. Em FULL, o tiro
+- HOMEM ARANHA: segurar Ctrl lança uma teia até a parede da mira. Em PUXAR, ela puxa o jogador; em CORDA, vira uma
+  corda e ele balança. Soltar Ctrl mantém o embalo e o Espaço salta. As contas e o desenho ficam em web.c;
+- SANGUE E CORTES: em SANGUE, os inimigos atingidos soltam jatos de sangue, que marca paredes e chão. Em COMPLETO, o tiro
   que mata também arranca a parte atingida (cabeça, braço ou perna), e a explosão arranca várias. O jogo
   desenha o corpo sem os ossos do pedaço e mais uma vez só com eles, onde o pedaço está. Fica em gore.c.
   As balas do jogo ignoram quem já parou no chão; o mod compara cada bala com esses corpos, que também sangram
   e perdem membros. As explosões também passam por eles.
   Quem pisa numa poça deixa pegadas. Matar de perto respinga na tela e pinta de sangue as texturas da arma e da
   manga, direto na memória do jogo; em 40 segundos sem respingo, elas voltam ao original;
-- BODIES: em STAY, os mortos ficam no mapa até o fim da fase, até 100 deles. Quando o jogo solta o corpo para
+- CORPOS NO MAPA: em FICAM, os mortos ficam no mapa até o fim da fase, até 100 deles. Quando o jogo solta o corpo para
   reaproveitar a vaga, gore.c guarda uma cópia e a põe na fila de desenho do próprio jogo;
-- FRIENDLY FIRE: em ON, tiro, explosão e coronhada do jogador ferem e matam os companheiros de equipe. Só morre
+- FOGO AMIGO: em LIGADO, tiro, explosão e coronhada do jogador ferem e matam os companheiros de equipe. Só morre
   quem o jogo repõe sozinho; quem está numa cena ou foi criado só para a missão continua protegido. Fica em gore.c.
 Os endereços valem só para esta versão do jogo.
 """
@@ -66,9 +66,9 @@ SPRINT = SHOT + 40       # sprint
 PACE = SHOT + 44         # quanto a corrida soma agora à velocidade, de 0 a 0,6
 RATE = SHOT + 48         # fire_rate
 ARMS = SHOT + 52         # all_weapons
-SWAP = SHOT + 56         # 1 enquanto a troca pedida é do ALL WEAPONS: a arma antiga não cai no chão
+SWAP = SHOT + 56         # 1 enquanto a troca pedida é do TODAS AS ARMAS: a arma antiga não cai no chão
 HEALTH = SHOT + 60       # health
-SAFE = SHOT + 64         # 1 enquanto o INFINITE deixa ligada a proteção do próprio jogo
+SAFE = SHOT + 64         # 1 enquanto o INFINITA deixa ligada a proteção do próprio jogo
 RAY = SHOT + 68          # x_ray
 OWNER = SHOT + 72        # de quem é o modelo que o jogo está desenhando: 1 inimigo vivo, 2 jogador, 0 o resto
 DRAWN = SHOT + 76        # o mesmo, na fila que a placa de vídeo está recebendo
@@ -83,22 +83,22 @@ GORE = SHOT + 208        # gore; em +8 fica o endereço da memória que gore.c p
 LET = GORE + 20          # 1 enquanto um golpe do jogador vale contra a equipe
 # opção, nome no menu, nome no black.toml, onde fica, valores
 OPTIONS = (
-    (0x19, b'ONE SHOT KILL', b'one_shot_kill', SHOT, (b'OFF', b'ON', b'BLAST')),
-    (0x1A, b'GRENADE RAIN', b'grenade_rain', RAIN, (b'OFF', b'ON')),
-    (0x1B, b'ENEMY COUNT', b'enemy_count', ENEMIES, (b'OFF', b'X2', b'X3')),
-    (0x1C, b'INFINITE AMMO', b'infinite_ammo', AMMO, (b'OFF', b'ON', b'NO RELOAD')),
-    (0x1D, b'NO RECOIL', b'no_recoil', RECOIL, (b'OFF', b'ON')),
-    (0x1E, b'JUMP', b'jump', JUMP, (b'OFF', b'ON', b'DOUBLE')),
-    (0x1F, b'SPRINT', b'sprint', SPRINT, (b'OFF', b'ON')),
-    (0x20, b'FIRE RATE', b'fire_rate', RATE, (b'OFF', b'X2', b'X3')),
-    (0x21, b'ALL WEAPONS', b'all_weapons', ARMS, (b'OFF', b'ON')),
-    (0x22, b'HEALTH', b'health', HEALTH, (b'OFF', b'INFINITE', b'PER KILL')),
-    (0x23, b'X-RAY', b'x_ray', RAY, (b'OFF', b'ON')),
-    (0x24, b'NO CLIP', b'no_clip', CLIP, (b'OFF', b'ON')),
-    (0x25, b'SPIDER', b'spider', WEB, (b'OFF', b'ON', b'SWING')),
-    (0x26, b'GORE', b'gore', GORE, (b'OFF', b'BLOOD', b'FULL')),
-    (0x27, b'BODIES', b'bodies', GORE + 4, (b'OFF', b'STAY')),
-    (0x28, b'FRIENDLY FIRE', b'friendly_fire', GORE + 16, (b'OFF', b'ON')),
+    (0x19, b'MATAR COM 1 TIRO', b'one_shot_kill', SHOT, (b'DESLIGADO', b'LIGADO', b'EXPLOSIVO')),
+    (0x1A, b'CHUVA DE GRANADAS', b'grenade_rain', RAIN, (b'DESLIGADO', b'LIGADO')),
+    (0x1B, b'MAIS INIMIGOS', b'enemy_count', ENEMIES, (b'DESLIGADO', b'X2', b'X3')),
+    (0x1C, b'BALA INFINITA', b'infinite_ammo', AMMO, (b'DESLIGADO', b'LIGADO', b'SEM RECARGA')),
+    (0x1D, b'SEM RECUO', b'no_recoil', RECOIL, (b'DESLIGADO', b'LIGADO')),
+    (0x1E, b'PULO', b'jump', JUMP, (b'DESLIGADO', b'LIGADO', b'DUPLO')),
+    (0x1F, b'CORRIDA', b'sprint', SPRINT, (b'DESLIGADO', b'LIGADO')),
+    (0x20, b'TIRO VELOZ', b'fire_rate', RATE, (b'DESLIGADO', b'X2', b'X3')),
+    (0x21, b'TODAS AS ARMAS', b'all_weapons', ARMS, (b'DESLIGADO', b'LIGADO')),
+    (0x22, b'VIDA', b'health', HEALTH, (b'DESLIGADO', b'INFINITA', b'POR MORTE')),
+    (0x23, b'RAIO X', b'x_ray', RAY, (b'DESLIGADO', b'LIGADO')),
+    (0x24, b'VOAR', b'no_clip', CLIP, (b'DESLIGADO', b'LIGADO')),
+    (0x25, b'HOMEM ARANHA', b'spider', WEB, (b'DESLIGADO', b'PUXAR', b'CORDA')),
+    (0x26, b'SANGUE E CORTES', b'gore', GORE, (b'DESLIGADO', b'SANGUE', b'COMPLETO')),
+    (0x27, b'CORPOS NO MAPA', b'bodies', GORE + 4, (b'DESLIGADO', b'FICAM')),
+    (0x28, b'FOGO AMIGO', b'friendly_fire', GORE + 16, (b'DESLIGADO', b'LIGADO')),
 )
 
 
@@ -164,7 +164,7 @@ def add_menu(data, skins):
     def add(raw):
         a = N+len(sec); sec.extend(raw); return a
     letters = add(''.join(c for _, c in skins).encode() + b'\0')
-    skin_label = add(b'WEAPON SKIN\0'); skin_key = add(b'weapon_skin\0')
+    skin_label = add(b'PINTURA DA ARMA\0'); skin_key = add(b'weapon_skin\0')
     labels = [add(o[1] + b'\0') for o in OPTIONS]; keys = [add(o[2] + b'\0') for o in OPTIONS]; mods = add(b'MODS\0')
     sec += b'\0' * (-len(sec) % 16)
     names = [add(b''.join(t.ljust(16, b'\0') for t in o[4])) for o in OPTIONS]
@@ -179,7 +179,7 @@ def add_menu(data, skins):
     rel = [rows-N+8+16*i for i in range(len(OPTIONS)+1)] + [pages-N, pages-N+8, pages-N+16]
     code = lambda: Code(sec, N)
 
-    # valor de WEAPON SKIN: rcx = configurações, r14d = passo
+    # valor de PINTURA DA ARMA: rcx = configurações, r14d = passo
     skin_value = code().x('8B4874 4585F6 7414 4401F1 7905 B9'+top+'000000 83F9'+count+' 7202 31C9 894874 83F9'+count+' 7205 B901000000 C1E104')
     skin_value = skin_value.r('4C8D0D', N).x('4901C9').r('E9', 0x1400A145E).done()
     # valor das outras opções: edi = opção, r14d = passo; opção do jogo segue o caminho original
@@ -198,7 +198,7 @@ def add_menu(data, skins):
     register = k.r('48890D', 0x140DEAB78).r('E9', 0x14009E10E).done()
     vector = struct.pack('<I', 0x180+24*(len(OPTIONS)+1)).hex()
     defaults = code().x('C6412000 C6412100 C7417401000000').r('E9', 0x14009E9B0).done()
-    # RESTORE DEFAULTS na página MODS: GOLD e o resto em OFF, e grava
+    # RESTORE DEFAULTS na página MODS: OURO e o resto em DESLIGADO, e grava
     k = code().x('83F902').j('74', 'ours').r('E9', 0x1400A2F50).at('ours').r('C705', FLAG, '01000000')
     for o in OPTIONS: k.r('C705', o[3], '00000000')
     restore = k.r('E9', 0x140008FF0).done()
@@ -254,11 +254,11 @@ def add_menu(data, skins):
     # a explosão do tiro não fere o jogador: r8d = quem foi atingido
     k = code().x('4585C0').j('74', 'skip').r('803D', BOOM, '00').j('74', 'hurt').x('458D88C4000000 42833C0A02').j('74', 'skip')
     spare = k.at('hurt').r('E9', 0x1407906A2).at('skip').r('E9', 0x1407906D9).done()
-    # morte causada pelo jogador: em PER KILL, devolve vida a ele, até o máximo (+3D0h)
+    # morte causada pelo jogador: em POR MORTE, devolve vida a ele, até o máximo (+3D0h)
     k = code().r('833D', HEALTH, '02').j('75', 'blast').r('833D', LET, '00').j('75', 'blast').x('8D8BE8000000 8B0C0F 85C9').j('74', 'blast')
     k = k.x('83BC0FC400000002').j('75', 'blast').x('83BC0F8403000000').j('75', 'blast').x('4883EC10 0F110424 F30F10840FF0020000')
     k = k.r('F30F5805', gain).x('F30F5D840FD0030000 F30F11840FF0020000 0F100424 4883C410').at('blast')
-    # e, em BLAST, morte 2 (explosão) primeiro na fila, com força 160
+    # e, em EXPLOSIVO, morte 2 (explosão) primeiro na fila, com força 160
     k = k.r('833D', SHOT, '02').j('75', 'out').x('8D8BE8000000 8B0C0F 85C9').j('74', 'out').x('81C1C4000000 833C0F02').j('75', 'out')
     k = k.x('8D8B7C050000 8B140F 8D949358050000 C7041702000000 FF040F 8D8BD0000000 C7040F00002043').at('out')
     throw = k.x('418D5618 8B461C').r('E9', 0x140858EDC).done()
@@ -274,13 +274,13 @@ def add_menu(data, skins):
     k = k.x('C7840AB0020000' + struct.pack('<2H', 50, 12).hex() + '66C7840AB40200003C00 C7840AB8020000' + struct.pack('<2H', 600, 60).hex())
     # as duas armas do jogador deixam de contar como vazias
     k = k.x('8B840AC8020000 85C0').jn('0F84', 'out')
-    # e, em NO RELOAD, ficam com o pente cheio
+    # e, em SEM RECARGA, ficam com o pente cheio
     for slot, end in (('448B0402', 'second'), ('448B440204', 'out')):
         k = k.x(slot + '4585C0').jn('0F84', end).x('42C684020B01000000').r('833D', AMMO, '02').jn('0F85', end)
         k = k.x('468B8C02F4000000 4585C9').jn('0F84', end).x('468B540A08 4585D2').jn('0F84', end)
         k = k.x('468B541260 664689540A18').at(end)
     refill = k.r('E9', 0x14057A152).done()
-    # bala gasta: em NO RELOAD, o pente do jogador volta ao tamanho cheio. O jogo gasta em dois
+    # bala gasta: em SEM RECARGA, o pente do jogador volta ao tamanho cheio. O jogo gasta em dois
     # pontos iguais, um com a memória em rdi e outro em r12
     def spend(who, side, info, size, fill, dec, tail, back):
         k = code().r('833D', AMMO, '02').j('75', 'out').x(who + side).j('75', 'out')
@@ -299,7 +299,7 @@ def add_menu(data, skins):
     k = code().r('833D', RECOIL, '01').j('75', 'out').x('8B4104 C78402C404000000000000').at('out')
     kick = k.r('E9', 0x1407E5E80).done()
     # pulo: antes de o jogo procurar o chão, um toque no Espaço (20h) com o jogador vivo e no chão
-    # põe a velocidade vertical em 4,9 m/s. Com gravidade 12, sobe 1 metro. Em DOUBLE, vale mais um
+    # põe a velocidade vertical em 4,9 m/s. Com gravidade 12, sobe 1 metro. Em DUPLO, vale mais um
     # toque no ar, desde que a gravidade esteja agindo
     k = code().x('56 57 4883EC28 4889CE 4889D7 8B4E18 80BC0FA003000001').j('75', 'key').r('C705', AIR, '00000000').at('key')
     k = k.x('B920000000').r('FF15', 0x140D60CF8).x('0FB7C0 C1E80F').r('8705', HELD).r('3B05', HELD).j('73', 'out')
