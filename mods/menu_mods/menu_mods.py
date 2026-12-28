@@ -9,8 +9,8 @@ Usado por instalar.py. Põe tudo numa seção nova do programa, a .skin:
   no ponto do acerto, arremessa o corpo e não fere o jogador;
 - CHUVA DE GRANADAS: granadas infinitas para o jogador, com o dobro do raio e do dano e mais quatro
   explosões em volta. A granada dele não o fere;
-- MAIS INIMIGOS: em X2, cada inimigo criado ganha uma cópia ao lado; em X3, duas. O jogo só aceita 16
-  personagens vivos por vez; as cópias param em 12, para sobrar vaga aos inimigos da missão;
+- MAIS INIMIGOS: em X2, cada inimigo criado ganha uma cópia por perto; em X3, duas. crowd.c procura um
+  lugar livre, longe de paredes e com chão; se não há, a cópia não nasce. O jogo só aceita 16 personagens vivos por vez; as cópias param em 12, para sobrar vaga aos inimigos da missão;
 - BALA INFINITA: em LIGADO, a reserva do jogador nunca acaba, mas ele recarrega. Em SEM RECARGA, o
   pente também fica cheio. As granadas são da CHUVA DE GRANADAS;
 - SEM RECUO: a câmera do jogador não sobe e cada bala vai no centro da mira. A escopeta continua
@@ -18,7 +18,7 @@ Usado por instalar.py. Põe tudo numa seção nova do programa, a .skin:
 - PULO: em LIGADO, o Espaço faz o jogador pular 1 metro. O jogo já tem velocidade vertical e
   gravidade para as quedas; o pulo só dá o impulso para cima. Em DUPLO, um segundo toque no ar
   pula de novo, uma vez até pousar;
-- CORRIDA: em LIGADO, segurar Shift indo para a frente deixa o jogador 60% mais rápido. Agachar, mirar
+- CORRIDA: segurar Shift indo para a frente deixa o jogador mais rápido. X1 é 60% acima do normal, X2 é o dobro disso e X3 o triplo. Agachar, mirar
   ou atirar interrompe a corrida;
 - TIRO VELOZ: as armas do jogador atiram 2 ou 3 vezes mais rápido;
 - TODAS AS ARMAS: as teclas de trocar de arma passam por todas as armas do jogo, com o pente cheio. O
@@ -41,7 +41,10 @@ Usado por instalar.py. Põe tudo numa seção nova do programa, a .skin:
 - CORPOS NO MAPA: em FICAM, os mortos ficam no mapa até o fim da fase, até 100 deles. Quando o jogo solta o corpo para
   reaproveitar a vaga, gore.c guarda uma cópia e a põe na fila de desenho do próprio jogo;
 - FOGO AMIGO: em LIGADO, tiro, explosão e coronhada do jogador ferem e matam os companheiros de equipe. Só morre
-  quem o jogo repõe sozinho; quem está numa cena ou foi criado só para a missão continua protegido. Fica em gore.c.
+  quem o jogo repõe sozinho; quem está numa cena ou foi criado só para a missão continua protegido. Fica em gore.c;
+- KAMEHAMEHA: segurar G carrega a bola de energia e soltar lança o raio. Com ele ligado, a granada não sai. As mãos,
+  o desenho e o som ficam em kame.c.
+Também corrige uma queda do jogo ao tocar um som que ainda não tinha sido lido do disco.
 Os endereços valem só para esta versão do jogo.
 """
 import struct
@@ -63,7 +66,7 @@ JUMP = SHOT + 28         # jump
 HELD = SHOT + 32         # 1 enquanto o Espaço está apertado: um pulo por toque
 AIR = SHOT + 36          # 1 depois do segundo pulo, até pousar
 SPRINT = SHOT + 40       # sprint
-PACE = SHOT + 44         # quanto a corrida soma agora à velocidade, de 0 a 0,6
+PACE = SHOT + 44         # quanto a corrida soma agora à velocidade: 0,6 em X1, 2,2 em X2 e 3,8 em X3
 RATE = SHOT + 48         # fire_rate
 ARMS = SHOT + 52         # all_weapons
 SWAP = SHOT + 56         # 1 enquanto a troca pedida é do TODAS AS ARMAS: a arma antiga não cai no chão
@@ -81,6 +84,7 @@ WEB = SHOT + 112         # spider; o resto do estado da teia vem em seguida, com
 FLIGHT = WEB + 4         # 1 no ar depois de soltar a teia
 GORE = SHOT + 208        # gore; em +8 fica o endereço da memória que gore.c pede ao Windows
 LET = GORE + 20          # 1 enquanto um golpe do jogador vale contra a equipe
+KAME = SHOT + 256        # kamehameha; o resto do estado vem em seguida, como em kame.c
 # opção, nome no menu, nome no black.toml, onde fica, valores
 OPTIONS = (
     (0x19, b'MATAR COM 1 TIRO', b'one_shot_kill', SHOT, (b'DESLIGADO', b'LIGADO', b'EXPLOSIVO')),
@@ -89,7 +93,7 @@ OPTIONS = (
     (0x1C, b'BALA INFINITA', b'infinite_ammo', AMMO, (b'DESLIGADO', b'LIGADO', b'SEM RECARGA')),
     (0x1D, b'SEM RECUO', b'no_recoil', RECOIL, (b'DESLIGADO', b'LIGADO')),
     (0x1E, b'PULO', b'jump', JUMP, (b'DESLIGADO', b'LIGADO', b'DUPLO')),
-    (0x1F, b'CORRIDA', b'sprint', SPRINT, (b'DESLIGADO', b'LIGADO')),
+    (0x1F, b'CORRIDA', b'sprint', SPRINT, (b'DESLIGADO', b'X1', b'X2', b'X3')),
     (0x20, b'TIRO VELOZ', b'fire_rate', RATE, (b'DESLIGADO', b'X2', b'X3')),
     (0x21, b'TODAS AS ARMAS', b'all_weapons', ARMS, (b'DESLIGADO', b'LIGADO')),
     (0x22, b'VIDA', b'health', HEALTH, (b'DESLIGADO', b'INFINITA', b'POR MORTE')),
@@ -99,6 +103,7 @@ OPTIONS = (
     (0x26, b'SANGUE E CORTES', b'gore', GORE, (b'DESLIGADO', b'SANGUE', b'COMPLETO')),
     (0x27, b'CORPOS NO MAPA', b'bodies', GORE + 4, (b'DESLIGADO', b'FICAM')),
     (0x28, b'FOGO AMIGO', b'friendly_fire', GORE + 16, (b'DESLIGADO', b'LIGADO')),
+    (0x29, b'KAMEHAMEHA', b'kamehameha', KAME, (b'DESLIGADO', b'LIGADO')),
 )
 
 
@@ -155,7 +160,7 @@ def add_menu(data, skins):
 
     last = max(secs, key=lambda s: s[2]); NV = (last[2]+0xb000+0xfff) & ~0xfff; N = B+NV
     assert last[4]+last[3] == len(e) and len(e) % 0x200 == 0
-    assert any(B+v+vs == SHOT and v+vs+112+256 <= (v+vs+0xfff) & ~0xfff for _, vs, v, _, _ in secs)
+    assert any(B+v+vs == SHOT and v+vs+256+256 <= (v+vs+0xfff) & ~0xfff for _, vs, v, _, _ in secs)
 
     # textos e tabelas
     sec = bytearray(b''.join(n.encode().ljust(16, b'\0') for n, _ in skins))
@@ -169,7 +174,8 @@ def add_menu(data, skins):
     sec += b'\0' * (-len(sec) % 16)
     names = [add(b''.join(t.ljust(16, b'\0') for t in o[4])) for o in OPTIONS]
     around = add(struct.pack('<16f', 3.5, .3, 0, 0, -3.5, .3, 0, 0, 0, .3, 3.5, 0, 0, .3, -3.5, 0))
-    most, rate, one, gain = (add(struct.pack('<f', v)) for v in (.6, 2.4, 1, 20))
+    one, gain, stride = (add(struct.pack('<f', v)) for v in (1, 20, .39))
+    most, rate = (add(struct.pack('<3f', *(w*(1.6*n-1) for n in (1, 2, 3)))) for w in (1, 4))
     cruise, rush, climb = (add(struct.pack('<f', v)) for v in (2, 5, 6))
     deep, near = add(struct.pack('<ff', .02, .07)), add(struct.pack('<ff', 0, .02))
     sec += b'\0' * (-len(sec) % 16)
@@ -316,13 +322,14 @@ def add_menu(data, skins):
     # Shift (10h) apertado, o controle mais de 60% para a frente, de pé, sem atirar nem mirar. O
     # ganho sobe e desce aos poucos, em 0,25 s
     k = code().x('56 57 4883EC28 4889CE 4889D7 8B4610 8B440704 89442420').r('E8', 0x14078C5A0).x('0F57DB')
-    k = k.r('833D', SPRINT, '00').j('75', 'on').r('F30F111D', PACE).jn('E9', 'end').at('on')
+    k = k.r('8B05', SPRINT).x('FFC8 89442424 83F803').j('72', 'on').r('F30F111D', PACE).jn('E9', 'end').at('on')
     k = k.x('817C24209A99193F').j('7E', 'slow').x('8B4E18 807C0F4000').j('75', 'slow').x('807C0F4100').j('75', 'slow')
     k = k.x('8B940F8C000000 8B84179C020000 80BC070601000000').j('75', 'slow').x('B910000000').r('FF15', 0x140D60CF8).x('6685C0').j('79', 'slow')
-    k = k.r('F30F1015', most).j('EB', 'step').at('slow').x('0F57D2').at('step')
-    k = k.x('8B87D4452D00 F30F104C071C').r('F30F590D', rate).r('F30F1005', PACE).x('0F2EC2').j('77', 'down')
+    k = k.x('8B442424').r('488D0D', most).x('F30F101481').j('EB', 'step').at('slow').x('0F57D2').at('step')
+    k = k.x('8B87D4452D00 F30F104C071C 8B442424').r('488D0D', rate).x('F30F590C81').r('F30F1005', PACE).x('0F2EC2').j('77', 'down')
     k = k.x('F30F58C1 F30F5DC2').j('EB', 'keep').at('down').x('F30F5CC1 F30F5FC2').at('keep').r('F30F1105', PACE)
-    k = k.r('F30F5805', one).x('8B4E18 F30F59440F20 F30F11440F20')
+    # em poucos quadros por segundo o passo fica em 39 cm, para ninguém atravessar parede
+    k = k.r('F30F5805', one).x('8B4E18 F30F104C0F20 F30F59C1 8B87D4452D00').r('F30F1015', stride).x('F30F5E54071C F30F5DC2 F30F5FC1 F30F11440F20')
     dash = k.at('end').x('4883C428 5F 5E C3'); dash.done()
     # cadência: no intervalo entre tiros (estados 1 a 3), o relógio da arma do jogador anda mais
     k = code().x('F30F5CC8').r('833D', RATE, '00').j('74', 'out').x('50 418D43FF 83F802').j('77', 'pop')
@@ -356,27 +363,7 @@ def add_menu(data, skins):
     rain = k.x('8B442420 894610').r('C605', BOOM, '00').x('4883C428 415C 5B C3'); rain.done()
     k = code().r('833D', RAIN, '01').j('75', 'out').x('83790803').j('75', 'out').r('E9', rain.a).at('out')
     grenade = k.r('E9', 0x1407D32D0).done()
-    # mais inimigos: guarda registradores e argumentos, cria o original e repete 1,2 m para cada lado
-    def move(k, load, store):
-        k.x('31C9'); p = len(k.b); k.x(load + store + '83C110 81F950010000 72'); k.b.append((p - len(k.b) - 1) & 255)
-    host = lambda o, w: ('0F11840C' if w else '0F10840C') + d32(o)
-    k = code().x('53 56 57 4154 4881EC28030000 4889CE 4889D7')
-    move(k, '0F10040E', host(0x20, 1)); k.x('8B5E10')
-    for i in range(3): k.x('0F10441F%02X 0F118424' % (16*i) + d32(0x2C0+16*i))
-    k.x('4889F1 4889FA').r('E8', 0x140709B00).x('833E00').jn('0F84', 'end')
-    move(k, '0F10040E', host(0x170, 1)); k.x('C784240003000000000000'); again = len(k.b)
-    k.x('8B8780192D00 83BC07B87900000C').jn('0F83', 'full')
-    move(k, host(0x20, 0), '0F11040E')
-    for i in range(3): k.x('0F108424' + d32(0x2C0+16*i) + '0F11441F%02X' % (16*i))
-    k.x('448B642438 420F10442710 0F118424F0020000 8B842400030000 C1E01F 0D9A99993F 660F6EC8 F30F58C1 420F11442710')
-    k.x('4889F1 4889FA').r('E8', 0x140709B00).x('0F108424F0020000 420F11442710')
-    k.x('FF842400030000 8B842400030000').r('3B05', ENEMIES).x('0F82'); k.b += struct.pack('<i', again - len(k.b) - 4)
-    k.at('full'); move(k, host(0x170, 0), '0F11040E')
-    twin = k.at('end').x('4881C428030000 415C 5F 5E 5B C3'); twin.done()
-    k = code().r('8B05', ENEMIES).x('FFC8 83F801').j('77', 'out').r('E9', twin.a).at('out')
-    spawn = k.r('E9', 0x140709B00).done()
-
-    # web.c e gore.c já compilados, cada um com a tabela de desempilhamento dele
+    # web.c, gore.c, kame.c e crowd.c já compilados, cada um com a tabela de desempilhamento dele
     rows = []
     def native(name, parts):
         blob = (Path(__file__).resolve().parent / name).read_bytes(); *start, funcs = struct.unpack_from('<%dI' % (parts+1), blob); p = 4*parts+4
@@ -386,14 +373,37 @@ def add_menu(data, skins):
         rows.extend(tuple(x+base-B for x in row) for row in table)
         return [base+x for x in start]
     step, sketch = native('web.bin', 2); tick, blood, hurt, blast, body, shot, burst, free, line, punch = native('gore.bin', 10)
+    beam, hands, shine = native('kame.bin', 3)
+
+    crowd, = native('crowd.bin', 1)
+    # mais inimigos: guarda registradores e argumentos, cria o original e repete nos lugares livres que crowd.c acha em volta
+    def move(k, load, store):
+        k.x('31C9'); p = len(k.b); k.x(load + store + '83C110 81F950010000 72'); k.b.append((p - len(k.b) - 1) & 255)
+    host = lambda o, w: ('0F11840C' if w else '0F10840C') + d32(o)
+    k = code().x('53 56 57 4154 4881EC28030000 4889CE 4889D7')
+    move(k, '0F10040E', host(0x20, 1)); k.x('8B5E10')
+    for i in range(3): k.x('0F10441F%02X 0F118424' % (16*i) + d32(0x2C0+16*i))
+    k.x('4889F1 4889FA').r('E8', 0x140709B00).x('833E00').jn('0F84', 'end')
+    move(k, '0F10040E', host(0x170, 1)); k.x('C784241803000000000000'); again = len(k.b)
+    k.x('8B8780192D00 83BC07B87900000C').jn('0F83', 'full')
+    move(k, host(0x20, 0), '0F11040E')
+    for i in range(3): k.x('0F108424' + d32(0x2C0+16*i) + '0F11441F%02X' % (16*i))
+    k.x('448B642438 420F10442710 0F118424F0020000 4889F1 4889FA').r('4C8D05', B).x('4C8D8C24F0020000').r('E8', crowd).x('85C0').j('74', 'none')
+    k.x('4889F1 4889FA').r('E8', 0x140709B00).x('0F108424F0020000 420F11442710').at('none')
+    k.x('FF842418030000 8B842418030000').r('3B05', ENEMIES).x('0F82'); k.b += struct.pack('<i', again - len(k.b) - 4)
+    k.at('full'); move(k, host(0x170, 0), '0F11040E')
+    twin = k.at('end').x('4881C428030000 415C 5F 5E 5B C3'); twin.done()
+    k = code().r('8B05', ENEMIES).x('FFC8 83F801').j('77', 'out').r('E9', twin.a).at('out')
+    spawn = k.r('E9', 0x140709B00).done()
 
     # raio x: rcx = registradores do Xbox, rdx = memória do Xbox; o 5º argumento é um pedaço do dono do modelo
     model = code().x('56574883EC38').r('E9', 0x14063ca56).done()
+    inner = code().r('4C8D05', B).r('4C8D0D', model).r('E9', body).done()
     k = code().x('4531C0').r('833D', RAY, '01').j('75', 'set').x('8B4110 8B440214 85C0').j('79', 'set')
     k = k.x('2DC8020000 448B0C02 4181E900C02800 4181F900100000').j('73', 'set')
     k = k.x('448B8C02C4000000 4183F902').j('74', 'player').x('4183F901').j('75', 'set').x('83BC029C03000001').j('75', 'set')
     k = k.x('83BC028403000000').j('75', 'set').x('41FFC0').j('EB', 'set').at('player').x('41B802000000').at('set')
-    draw = k.r('448905', OWNER).x('4883EC28').r('4C8D05', B).r('4C8D0D', model).r('E8', body).r('C705', OWNER, '00000000').x('4883C428 C3'); draw.done()
+    draw = k.r('448905', OWNER).x('4883EC28').r('4C8D05', B).r('4C8D0D', inner).r('E8', hands).r('C705', OWNER, '00000000').x('4883C428 C3'); draw.done()
     # a marca vai num campo da ficha do desenho que só a limpeza de tela usa
     ticket = code().x('0F11442468').r('8B05', OWNER).x('89442468').r('E9', 0x1400E1EA7).done()
     reader = code().x('418B4528').r('8905', DRAWN).x('41837D1000').r('E9', 0x1400E3396).done()
@@ -401,13 +411,13 @@ def add_menu(data, skins):
     depth = k.r('F20F1005', near).at('out').r('E9', 0x1400CCF2F).done()
 
     # o desenho entra no fim dos rastros das balas, antes de o jogo desfazer os ajustes deles
-    k = code().x('56 57 4883EC28 4889CE 4889D7').r('4C8D05', B).r('E8', blood).x('4889F1 4889FA').r('4C8D05', B).r('E8', sketch).x('4889F1 4889FA 4883C428 5F 5E')
+    k = code().x('56 57 4883EC28 4889CE 4889D7').r('4C8D05', B).r('E8', blood).x('4889F1 4889FA').r('4C8D05', B).r('E8', sketch).x('4889F1 4889FA').r('4C8D05', B).r('E8', shine).x('4889F1 4889FA 4883C428 5F 5E')
     thread = k.r('E9', 0x1403F8C70); thread.done()
     wounds = [code().r('4C8D05', B).r('E9', x).done() for x in (hurt, blast, shot, burst, free, line, punch)]
 
     # sem colisão, só com o controle normal do jogador, que fica em +4F0h (os outros são de cenas e armas fixas)
     # rsi = registradores do Xbox, rdi = memória, ebx = pessoa, ebp = controle dela
-    k = code().x('53 55 56 57 4883EC48 4889CE 4889D7').r('4C8D05', B).r('E8', tick).x('4889F1 4889FA 8B5E04 83BC1FC400000002').jn('0F85', 'orig')
+    k = code().x('53 55 56 57 4883EC48 4889CE 4889D7').r('4C8D05', B).r('E8', tick).x('4889F1 4889FA').r('4C8D05', B).r('E8', beam).x('4889F1 4889FA 8B5E04 83BC1FC400000002').jn('0F85', 'orig')
     k = k.r('833D', CLIP, '01').j('74', 'on').r('C705', LANDED, '00000000').jn('E9', 'stop').at('on')
     k = k.x('B942000000').r('FF15', 0x140D60CF8).x('0FB7C0 C1E80F 89C1').r('8705', KEY_B).x('39C1').j('76', 'same').r('8335', LANDED, '01').at('same')
     k = k.r('833D', LANDED, '00').jn('0F85', 'stop').x('83BC1F8403000000').jn('0F85', 'stop')
@@ -433,6 +443,12 @@ def add_menu(data, skins):
     k = k.x('8B841F24030000 8D8BF0040000 39C8').j('75', 'orig').x('C6841FA703000000 C6841FA303000001')
     ghost = k.at('orig').x('4889F1 4889FA').r('4C8D05', B).r('E8', step).at('end').x('4883C448 5F 5E 5D 5B C3'); ghost.done()
 
+    # som lido do disco: por um instante o canal pode estar sem áudio, e o jogo lia assim mesmo e travava.
+    # Agora ele responde "ainda não está pronto", com a frequência comum de 16000
+    ready = code().x('8B4104 83C018 833C0200').j('74', 'no').r('E9', 0x1401135D6).at('no').x('C70100000000 83411004 C3').done()
+    pitch = code().x('41B9803E0000 4585C0').j('74', 'out').x('468B4C0210').at('out').r('E9', 0x1403BEAB2).done()
+    k = code().x('8B4104 837C021800').j('74', 'no').r('E9', 0x1403BE800).at('no').x('C701007D0000 83411004 C3'); flow = k.done()
+
     # ligações no código original
     jump(0x14080f830, b'\xe9'+r32(0x14080f835, 0x14080ea70), ghost.a)
     put(0x140622DBC, b'\xe9'+r32(0x140622DC1, 0x1403F8C70), b'\xe9'+r32(0x140622DC1, thread.a))
@@ -451,6 +467,9 @@ def add_menu(data, skins):
     jump(0x1407CFD71, '4183F9037231', k.done())
     k = code().x('4585D2').j('75', 'go').r('833D', LET, '00').j('75', 'go').r('E9', 0x1407D0614).at('go').r('E9', 0x1407D0252)
     jump(0x1407D0249, '4585D2'+(b'\x0f\x84'+r32(0x1407D0252, 0x1407D0614)).hex(), k.done())
+    jump(0x1401135D0, '8B410483C018', ready)
+    jump(0x1403BEAAA, '4183C010468B0C02', pitch)
+    jump(0x1403BEA00, b'\xe9'+r32(0x1403BEA05, 0x1403BE800), flow)
     jump(0x1400E1EA2, '0F11442468', ticket)
     jump(0x1400E3391, '41837D1000', reader)
     jump(0x1400CCF27, b'\xf2\x0f\x10\x05'+r32(0x1400CCF2F, 0x140BF4E20), depth)
@@ -517,7 +536,7 @@ def add_menu(data, skins):
     p = ro+rz; assert rz+len(blk) <= rs and not any(e[p:p+len(blk)]); e[p:p+len(blk)] = blk
     struct.pack_into('<I', e, dd+4, rz+len(blk)); struct.pack_into('<I', e, h+8, max(vs, rz+len(blk)))
     # nova seção
-    ROOM = 0x60000; hd = so+40*ns; assert not any(e[hd:hd+40]) and hd+40 <= 0x400 and len(sec) <= ROOM
+    ROOM = 0x70000; hd = so+40*ns; assert not any(e[hd:hd+40]) and hd+40 <= 0x400 and len(sec) <= ROOM
     size = len(sec); sec += b'\0' * (-len(sec) % 0x200)
     struct.pack_into('<8sIIIIIIHHI', e, hd, b'.skin', size, NV, len(sec), len(e), 0, 0, 0, 0, 0x60000020)
     struct.pack_into('<H', e, pe+6, ns+1); struct.pack_into('<I', e, pe+24+56, NV+ROOM); struct.pack_into('<I', e, pe+24+64, 0)

@@ -5,11 +5,11 @@ menu_mods
   PINTURA DA ARMA: sete pinturas para as armas.
   MATAR COM 1 TIRO: em EXPLOSIVO, a bala também explode.
   CHUVA DE GRANADAS: granadas infinitas e com explosão maior.
-  MAIS INIMIGOS: X2 ou X3.
+  MAIS INIMIGOS: X2 ou X3. Os extras só nascem onde há espaço livre.
   BALA INFINITA: em SEM RECARGA, o pente nunca acaba.
   SEM RECUO: as balas vão retas.
   PULO: no Espaço. Em DUPLO, pula de novo no ar.
-  CORRIDA: segure Shift.
+  CORRIDA: segure Shift. X1, X2 ou X3 é a velocidade.
   TIRO VELOZ: X2 ou X3.
   TODAS AS ARMAS: as teclas de trocar de arma passam por todas as armas.
   VIDA: INFINITA, ou POR MORTE para ganhar vida a cada inimigo morto.
@@ -26,6 +26,8 @@ menu_mods
   FOGO AMIGO: você pode ferir e matar os companheiros de equipe. Outro
   nasce no lugar uns 15 segundos depois. Quem está numa cena da história
   continua protegido.
+  KAMEHAMEHA: segure G para carregar e solte para lançar o raio. Quanto
+  mais carrega, mais forte. Enquanto está ligado, a granada não sai.
   Já está instalado. Feche o jogo antes de usar os comandos.
   Instalar:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py"
   Desfazer:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py" desfazer

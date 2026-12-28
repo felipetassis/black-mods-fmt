@@ -1,11 +1,11 @@
-"""Compila web.c e gore.c em web.bin e gore.bin. Só é preciso rodar de novo se eles mudarem; pede o Visual C++.
+"""Compila web.c, gore.c, kame.c e crowd.c, cada um num .bin. Só é preciso rodar de novo se eles mudarem; pede o Visual C++.
 
 Cada .bin tem: onde começa cada função de PARTS, quantas linhas há na tabela de desempilhamento, a tabela e o código.
 """
 import struct, subprocess, tempfile
 from pathlib import Path
 
-PARTS = {"web": ("step", "draw"), "gore": ("tick", "paint", "hurt", "blast", "model", "shot", "boom", "release", "enqueue", "punch")}
+PARTS = {"web": ("step", "draw"), "gore": ("tick", "paint", "hurt", "blast", "model", "shot", "boom", "release", "enqueue", "punch"), "kame": ("beam", "hands", "shine"), "crowd": ("place",)}
 HERE = Path(__file__).resolve().parent
 VC = sorted(Path("C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC").glob("*"))[-1] / "bin/Hostx64/x64"
 
