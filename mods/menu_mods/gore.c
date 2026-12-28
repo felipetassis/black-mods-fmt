@@ -9,8 +9,12 @@ void *memcpy(void *, const void *, unsigned long long);        /* o compilador c
 #pragma function(memcpy)
 void *memcpy(void *to, const void *from, unsigned long long n) { unsigned long long i; for (i = 0; i < n; i++) ((volatile u8 *)to)[i] = ((const u8 *)from)[i]; return to; }
 
+void *memset(void *, int, unsigned long long);                 /* e esta para limpar */
+#pragma function(memset)
+void *memset(void *to, int v, unsigned long long n) { unsigned long long i; for (i = 0; i < n; i++) ((volatile u8 *)to)[i] = (u8)v; return to; }
+
 enum { OFF, BLOOD, FULL };
-enum { BONES = 25, JOINTS = 9, BODIES = 64, PIECES = 40, DROPS = 1100, SMALL = 128, STAINS = 224, PUFFS = 40 };
+enum { BONES = 25, JOINTS = 9, BODIES = 64, PIECES = 40, DROPS = 1100, SMALL = 128, STAINS = 224, PUFFS = 40, PRINTS = 120, SPOTS = 28, PAINTED = 6, TEXELS = 512*512 };
 typedef struct { float a[16]; } M;                             /* linhas: três eixos e a posição */
 typedef struct { V p, v; float r, life, floor; } Drop;
 typedef struct { V p, n, way; float r, wait, age, slow, more; int seed; } Stain;
@@ -22,14 +26,23 @@ typedef struct {
     float dead;                                                /* tempo desde a morte; negativo depois da poça */
     int shots, trunk;                                          /* tiros levados já caído no chão, e quantos no tronco */
     int pools, hit; float shake; V push;                       /* cortes que já têm poça; osso que balança com o tiro, quanto falta e para onde */
+    V foot[2]; float soak[2]; int down, trod;                  /* pés de quem está vivo: onde estavam, sangue na sola, quais estão no chão */
 } Body;
 typedef struct {
     u32 person; int joint, bones, ready, rest, pool;
     M pose[BONES], world, turn; V mid, pos, vel, axis, along; float spin, trail;
 } Piece;
+typedef struct { V p, n, way; float wet, age; int seed; } Print;                /* pegada */
+typedef struct { float x, y, r, age, life; int seed; } Spot;                    /* pingo na tela, medido a partir do centro dela */
+typedef struct {                                               /* textura da arma ou da manga, pintada na memória do jogo */
+    u32 at, id[3]; int w, h, on, next; float level;
+    u8 clean[TEXELS], now[TEXELS], blood[TEXELS], used[TEXELS/16];              /* original, a que está no jogo, sangue por ponto e blocos com sangue */
+} Skin;
 typedef struct {
     float clock, dt; int frame, drops, stains, puffs, pieces; u32 seed;
     Body body[BODIES]; Piece piece[PIECES]; Drop drop[DROPS]; Stain stain[STAINS]; Puff puff[PUFFS]; M old[BONES]; int big;
+    Print print[PRINTS]; Spot spot[SPOTS]; int prints, spots, side; V was; float odo, soak;         /* passos do jogador */
+    float splash, since; u32 look; Skin skin[PAINTED];         /* respingo pedido neste quadro; tempo desde o último; onde está a busca de texturas */
 } State;
 typedef struct { int mode, pad; State *s; } Gore;
 
@@ -39,6 +52,7 @@ typedef struct { int mode, pad; State *s; } Gore;
 #define BLAST 0x7CFB60
 #define BOOM 0x7D2A90
 #define GAME 0x2D45D4
+#define NEAR .30f                                              /* a que distância dos olhos fica o sangue da tela */
 
 /* o osso de que cada osso depende, igual em todas as pessoas do jogo, e os ossos onde se corta */
 static const signed char parent[BONES] = {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 11, 12, 13, 6, 15, 2, 17, 18, 19, 2, 21, 22, 23};
@@ -138,6 +152,190 @@ static void burst(State *s, Guest *c, u8 *m, u8 *b, V p, V dir, float force)
 
 static int under(int bone, int joint) { while (bone >= 0 && bone != joint) bone = parent[bone]; return bone == joint; }
 
+/* sangue que um pé pegaria pisando em p, de 0 a 1: muito na poça fresca, pouco na mancha ou no que já secou */
+static float puddled(State *s, V p)
+{
+    float best = 0; int i;
+    for (i = SMALL; i < STAINS; i++) {
+        Stain *t = &s->stain[i]; V d = add(p, t->p, -1); float r, k;
+        if (t->r < .08f || t->wait > 0 || t->n.y < .6f || d.y > .35f || d.y < -.35f) continue;
+        r = t->r * root(least(1, .08f + t->age / t->slow)) * (t->slow > 1 ? .9f : .6f); k = (t->slow > 1 ? 1 : .5f) * (1 - .75f*least(1, t->age * .012f));
+        if (d.x*d.x + d.z*d.z < r*r && k > best) best = k;
+    }
+    return best;
+}
+
+static void footprint(State *s, Guest *c, u8 *m, u8 *b, V p, V way, float wet)
+{
+    V hit, n; Print *q;
+    if (!ray(c, m, b, vec(p.x, p.y + .4f, p.z), vec(p.x, p.y - .35f, p.z), &hit, &n) || n.y < .6f) return;      /* no ar não marca */
+    q = &s->print[s->prints++ % PRINTS];
+    q->p = add(hit, n, .013f + .006f*chance(s)); q->n = n; q->way = unit(add(way, n, -dot(way, n))); q->wet = wet; q->age = 0; q->seed = s->seed >> 8;
+}
+
+/* um pé do inimigo pisou quando para de andar; levanta quando volta a correr */
+static void walk(State *s, Guest *c, u8 *m, u8 *b, Body *o, float dt)
+{
+    int f;
+    if (o->seen < s->frame - 1) { o->trod = 0; return; }       /* não foi desenhado: os ossos são velhos */
+    for (f = 0; f < 2; f++) {
+        V ankle = o->bone[19 + 4*f], toe = o->bone[20 + 4*f], at = add(mul(ankle, .5f), toe, .5f), d = add(at, o->foot[f], -1); float fast, k;
+        o->foot[f] = at; if (!o->trod) continue;
+        d.y = 0; fast = size(d) / dt;
+        if (o->down >> f & 1) {
+            if (fast > 1) { o->down &= ~(1 << f); o->soak[f] = most(o->soak[f], puddled(s, at)); }
+        } else if (fast < .5f) {
+            o->down |= 1 << f; k = puddled(s, at);
+            if (k > 0) o->soak[f] = most(o->soak[f], k);
+            else if (o->soak[f] > .12f) { footprint(s, c, m, b, at, flat(add(toe, ankle, -1)), o->soak[f]); o->soak[f] *= .80f; }
+        }
+    }
+    o->trod = 1;
+}
+
+/* o jogador não tem pernas: um passo a cada 72 cm andados */
+static void stride(State *s, Guest *c, u8 *m, u8 *b)
+{
+    V p = P(I(GAME)+0xD0), d = add(p, s->was, -1); float far, k;
+    d.y = 0; far = size(d); s->was = p;
+    if (!(far < 1.5f)) { s->odo = s->soak = 0; return; }       /* mudou de lugar de uma vez */
+    k = puddled(s, p); s->soak = most(s->soak, k); s->odo += far;
+    if (s->odo < .72f || far < 1e-4f) return;
+    s->odo = 0; s->side ^= 1; d = unit(d);
+    if (k > 0 || s->soak < .12f) return;
+    footprint(s, c, m, b, add(p, vec(-d.z, 0, d.x), s->side ? .11f : -.11f), d, s->soak); s->soak *= .84f;
+}
+
+/* sangue que saiu em "at" respinga no jogador, se for perto e na frente dele */
+static void splash(State *s, u8 *m, V at, float force)
+{
+    V d = add(at, P(I(GAME)+0x130), -1); float far = size(d);
+    if (far < 3.2f && dot(d, P(I(GAME)+0x120)) > -.2f*far) s->splash = most(s->splash, force * least(1, 1.35f - far*.36f));
+}
+
+static float lobe(float a, int seed);
+
+/* A textura guarda blocos de 4x4 pontos: 8 bytes de brilho do metal, duas cores e a mistura delas em cada ponto.
+   Refaz o bloco com o sangue por cima; com "level" menor, as manchas encolhem até sumir. */
+static void bleed(Skin *q, u8 *m, int block)
+{
+    int at = block*16, bx = block % (q->w/4) * 4, by = block / (q->w/4) * 4, i, k, best = 0; const u8 *from = q->clean + at; u8 out[16], *to = m + q->at + 0x80 + at;
+    float p[4][3], v[16][3], mean[3], axis[3], far = -1, low = 1e9f, high = -1e9f, sum = 0; int a = 0, z = 0; u32 bits = 0, pair[2];
+    for (i = 0; i < 16; i++) out[i] = from[i];
+    for (k = 0; k < 2; k++) { u32 e = from[8+2*k] | from[9+2*k] << 8; p[k][0] = (e >> 11) * 8.226f; p[k][1] = (e >> 5 & 63) * 4.048f; p[k][2] = (e & 31) * 8.226f; }
+    for (k = 0; k < 3; k++) { p[2][k] = (2*p[0][k] + p[1][k]) / 3; p[3][k] = (p[0][k] + 2*p[1][k]) / 3; mean[k] = 0; }
+    for (i = 0; i < 16; i++) {
+        const float *old = p[from[12 + i/4] >> 2*(i & 3) & 3]; float w = most(0, least(.94f, (q->blood[(by + i/4)*q->w + bx + (i & 3)] * (1/255.f) - 1 + q->level) * 3)), shade = .55f + (old[0] + 2*old[1] + old[2]) * .0009f;
+        v[i][0] = old[0] + (112*shade - old[0])*w; v[i][1] = old[1] + (5*shade - old[1])*w; v[i][2] = old[2] + (6*shade - old[2])*w; sum += w;
+        for (k = 0; k < 3; k++) mean[k] += v[i][k] / 16;
+    }
+    if (sum > .01f) {
+        for (i = 0; i < 16; i++) { float d = 0; for (k = 0; k < 3; k++) d += (v[i][k] - mean[k]) * (v[i][k] - mean[k]); if (d > far) { far = d; best = i; } }
+        for (k = 0; k < 3; k++) axis[k] = v[best][k] - mean[k];
+        for (i = 0; i < 16; i++) { float d = v[i][0]*axis[0] + v[i][1]*axis[1] + v[i][2]*axis[2]; if (d > high) { high = d; a = i; } if (d < low) { low = d; z = i; } }
+        for (k = 0; k < 2; k++) { float *e = v[k ? z : a]; pair[k] = (u32)least(31, e[0]/8.226f + .5f) << 11 | (u32)least(63, e[1]/4.048f + .5f) << 5 | (u32)least(31, e[2]/8.226f + .5f); out[8+2*k] = (u8)pair[k]; out[9+2*k] = (u8)(pair[k] >> 8); }
+        for (i = 0; i < 16; i++) { float d = v[i][0]*axis[0] + v[i][1]*axis[1] + v[i][2]*axis[2]; int n = high - low > 1e-3f ? (int)((high - d) / (high - low) * 3 + .5f) : 0; bits |= (u32)(n == 0 ? 0 : n == 1 ? 2 : n == 2 ? 3 : 1) << 2*i; }
+        for (k = 0; k < 4; k++) out[12+k] = (u8)(bits >> 8*k);
+        sum = 1 - .035f*sum;                                   /* sangue brilha menos do que o metal */
+        out[0] = (u8)(from[0]*sum); out[1] = (u8)(from[1]*sum);
+        if (from[0] > from[1] && out[0] <= out[1]) { if (out[1] == 255) out[1] = 254; out[0] = out[1] + 1; }
+    }
+    for (i = 0; i < 16; i++) to[i] = q->now[at+i] = out[i];
+}
+
+/* é a mesma textura, e o bloco ainda é o que foi escrito nele? se o jogo carregou outra coisa ali, não se mexe mais */
+static int ours(Skin *q, u8 *m, int block)
+{
+    int i; u8 *to = m + q->at + 0x80 + block*16;
+    if (I(q->at) != 0x40001 || I(q->at+0x34) != 0xF || I(q->at+0x44) != q->id[0] || I(q->at+0x48) != q->id[1] || I(q->at+0x4C) != q->id[2]) return 0;
+    for (i = 0; i < 16; i++) if (to[i] != q->now[block*16+i]) return 0;
+    return 1;
+}
+
+/* passa por "count" blocos com sangue; no fim da limpeza, volta tudo ao original */
+static void renew(Skin *q, u8 *m, int count)
+{
+    int n = q->w * q->h / 16, i, left = 0;
+    for (i = 0; i < n && count > 0; i++) {
+        int k = q->next = (q->next + 1) % n;
+        if (!q->used[k]) continue;
+        if (!ours(q, m, k)) { q->on = 0; q->at = 0; return; }
+        bleed(q, m, k); count--;
+        if (q->level <= 0) q->used[k] = 0;
+    }
+    if (q->level > 0) return;
+    for (i = 0; i < n; i++) left |= q->used[i];
+    if (!left) q->on = 0;
+}
+
+static void smear(State *s, Skin *q, u8 *m, float force)
+{
+    int n = q->w * q->h, i, x, y, drops = (int)((9 + 34*force) * n / 65536) + 3; float unit_ = (q->w + q->h) / 512.f;
+    if (!q->on) {
+        for (i = 0; i < n; i++) { q->clean[i] = q->now[i] = m[q->at + 0x80 + i]; q->blood[i] = 0; }
+        for (i = 0; i < n/16; i++) q->used[i] = 0;
+        q->on = 1;
+    } else for (i = 0; i < n; i++) q->blood[i] = (u8)most(0, q->blood[i] - 255*(1 - q->level));              /* o que já tinha encolhido fica como está */
+    q->level = 1;
+    for (i = y = 0; i < n; i++) y += q->blood[i] > 0;
+    drops = (int)(drops * most(0, 1 - 3.3f*y/n));      /* arma já suja recebe menos: nunca fica toda vermelha */
+    for (i = 0; i < drops; i++) {
+        float u = chance(s), r = (1.1f + (i < 2 + 3*force ? 6 + 9*u : 5.5f*u*u*u)) * unit_, cx = chance(s)*q->w, cy = chance(s)*q->h, longer = 1 + .9f*chance(s), lean = 6.2831853f*chance(s), kx = turn(lean), ky = wave(lean); int reach_ = (int)(r*longer*1.6f) + 2, seed = s->seed >> 8;
+        for (y = -reach_; y <= reach_; y++) for (x = -reach_; x <= reach_; x++) {
+            float e = (x*kx + y*ky) / longer, f = y*kx - x*ky, d = root(e*e + f*f) / r, k; int px = ((int)cx + x) & (q->w - 1), py = ((int)cy + y) & (q->h - 1); u8 *to = &q->blood[py*q->w + px];
+            if (d > 1.6f) continue;
+            if (r > 4 && d > .3f) d /= 1 + .45f*lobe(d * 1.7f + (e > 0 ? 1.5707963f : 4.712389f) + f / (root(e*e + f*f) + .01f), seed);
+            k = 255 * most(0, least(1, (1.15f - d) * 1.6f));
+            if (k > *to) *to = (u8)k;
+            if (k > 0) q->used[py/4*(q->w/4) + px/4] = 1;
+        }
+    }
+    renew(q, m, n);
+}
+
+/* Procura aos poucos, na memória do jogo, as texturas da arma e da manga: uma volta por segundo. As cópias de
+   longe, que os inimigos usam, têm outro formato e ficam de fora. */
+static void search(State *s, u8 *m)
+{
+    int i, k, size_;
+    for (i = 0; i < 8192; i++) {
+        u32 at = 0x80000000 + s->look; Skin *q = 0;
+        s->look = (s->look + 0x80) & 0x3FFFFFF;
+        if (I(at) != 0x40001 || at > 0x83FFFE00 || I(at+0x34) != 0xF || I(at+0x44) != 0x5F316762 || I(at+4) != (at & 0x7FFFFFFF) + 0x80) continue;       /* "bg1_" */
+        size_ = (int)(I(at+0x38) * I(at+0x3C));
+        if (I(at+0x38) - 64 > 448 || I(at+0x3C) - 64 > 448 || I(at+0x38) & (I(at+0x38)-1) || I(at+0x3C) & (I(at+0x3C)-1) || at + 0x80 + size_ > 0x84000000) continue;
+        for (k = 0; k < PAINTED; k++) if (s->skin[k].at == at && I(at+0x48) == s->skin[k].id[1] && I(at+0x4C) == s->skin[k].id[2]) break;
+        if (k < PAINTED) continue;
+        for (k = 0; k < PAINTED; k++) { Skin *z = &s->skin[k]; if (z->at == at || !z->at || (!z->on && I(z->at+0x44) != 0x5F316762)) { q = z; if (z->at == at) break; } }
+        if (!q) for (k = 0; k < PAINTED && !q; k++) if (!s->skin[k].on) q = &s->skin[k];
+        if (!q) continue;
+        q->on = 0; q->next = 0; q->at = at; q->w = (int)I(at+0x38); q->h = (int)I(at+0x3C); for (k = 0; k < 3; k++) q->id[k] = I(at+0x44+4*k);
+    }
+}
+
+/* respingo na tela, na arma e na manga; tudo vai limpando sozinho */
+static void soil(State *s, u8 *m, float dt)
+{
+    int i, n;
+    search(s, m); s->since += dt;
+    for (i = 0; i < SPOTS; i++) if (s->spot[i].r > 0) {
+        Spot *q = &s->spot[i]; q->age += dt;
+        if (q->r > .028f && q->age > .35f) q->y -= dt * (q->r - .022f) * .9f * most(0, 1 - q->age*.22f);        /* as grandes escorrem devagar */
+        if (q->age > q->life) q->r = 0;
+    }
+    if (s->splash > .08f) {
+        float force = s->splash;
+        s->since = 0;
+        for (i = 0, n = 4 + (int)(14*force); i < n; i++) {     /* mais nas bordas, para não tampar a mira */
+            Spot *q = &s->spot[s->spots++ % SPOTS]; float w = 6.2831853f*chance(s), out = .62f + .44f*root(chance(s)), u = chance(s);
+            q->x = turn(w)*out*1.12f; q->y = wave(w)*out*.64f; q->r = (.006f + .050f*u*u*u*u) * (.7f + .5f*force); q->age = 0; q->life = 3 + 3.5f*chance(s); q->seed = s->seed >> 8;
+        }
+        for (i = 0; i < PAINTED; i++) { Skin *q = &s->skin[i]; if (q->at && (q->on ? ours(q, m, 0) : I(q->at) == 0x40001 && I(q->at+0x44) == q->id[0] && I(q->at+0x48) == q->id[1] && I(q->at+0x4C) == q->id[2])) smear(s, q, m, force); else { q->at = 0; q->on = 0; } }
+    }
+    s->splash = 0;
+    for (i = 0; i < PAINTED; i++) if (s->skin[i].on) { s->skin[i].level = least(1, (38 - s->since) / 28); renew(&s->skin[i], m, 260); }
+}
+
 /* em qual das nove juntas cortar para arrancar a parte que começa no osso "at"; -1 é o tronco */
 static int joint(u8 *m, Body *o, int at)
 {
@@ -190,7 +388,7 @@ void hurt(Guest *c, u8 *m, u8 *b)
     o = find(s, p);
     /* chumbos do mesmo tiro dividem o sangue, para não encher a tela de uma vez */
     burst(s, c, m, b, hit, dir, o->wet == s->frame + 1 ? .3f : 1);
-    o->wet = s->frame + 1;
+    o->wet = s->frame + 1; splash(s, m, hit, living(m, p) ? .30f : 1);
     if (g->mode == FULL && !living(m, p) && o->seen && size(add(o->bone[1], hit, -1)) < 4) sever(s, c, m, b, o, nearest(m, o, hit), dir, 1);
 }
 
@@ -245,6 +443,7 @@ static void corpse(Guest *c, u8 *m, u8 *b, V from, V to, u32 who)
     more = least(2.4f, 1.4f + .12f*o->shots);
     burst(s, c, m, b, hit, dir, again ? .35f : more);
     if (again) return;
+    splash(s, m, hit, .40f);
     burst(s, c, m, b, hit, unit(add(vec(0, 1, 0), dir, -.35f)), .7f);     /* esguicho para cima */
     puddle(s, c, m, b, hit, .24f + .08f*chance(s), 3);
     o->hit = parent[bone]; o->shake = 1; o->push = unit(vec(dir.x, .8f, dir.z));
@@ -279,7 +478,7 @@ void blast(Guest *c, u8 *m, u8 *b)
     o = find(s, p);
     {
         V mid = P(p+0xA0), dir = unit(add(add(mid, vec(0, .9f, 0), 1), from, -1));
-        burst(s, c, m, b, vec(mid.x, mid.y + 1, mid.z), dir, 1.6f);
+        burst(s, c, m, b, vec(mid.x, mid.y + 1, mid.z), dir, 1.6f); splash(s, m, vec(mid.x, mid.y + 1, mid.z), 1);
         if (g->mode != FULL || !o->seen || size(add(o->bone[1], mid, -1)) > 4) return;
         n = 2 + (int)(3*chance(s));
         for (i = 0; i < 12 && n; i++) { int k = (int)(JOINTS*chance(s)), cut = o->cut; sever(s, c, m, b, o, k, dir, 1.6f); if (o->cut != cut) n--; }
@@ -299,7 +498,7 @@ void boom(Guest *c, u8 *m, u8 *b)
         mid = vec(o->bone[2].x, o->bone[2].y + .25f, o->bone[2].z); d = add(mid, from, -1); far = size(d);
         if (far > wide_ || (ray(c, m, b, vec(from.x, from.y + .35f, from.z), mid, &hit, &w) && size(add(hit, mid, -1)) > .5f)) continue;      /* longe ou atrás de uma parede */
         d = unit(add(d, vec(0, .6f, 0), 1));
-        burst(s, c, m, b, mid, d, 1.6f); puddle(s, c, m, b, mid, .40f, 4);
+        burst(s, c, m, b, mid, d, 1.6f); puddle(s, c, m, b, mid, .40f, 4); splash(s, m, mid, .8f);
         o->hit = 2; o->shake = 1; o->push = d;
         n = far < wide_*.5f ? 2 + (int)(2*chance(s)) : 1;
         for (tries = 0; g->mode == FULL && tries < 12 && n; tries++) { int cut = o->cut; sever(s, c, m, b, o, (int)(JOINTS*chance(s)), d, 1.6f); if (o->cut != cut) n--; }
@@ -358,9 +557,15 @@ void tick(Guest *c, u8 *m, u8 *b)
         for (i = 0; i < DROPS; i++) s->drop[i].life = 0;
         for (i = 0; i < STAINS; i++) s->stain[i].r = 0;
         for (i = 0; i < PUFFS; i++) s->puff[i].r = 0;
+        for (i = 0; i < PRINTS; i++) s->print[i].wet = 0;
+        for (i = 0; i < SPOTS; i++) s->spot[i].r = 0;
+        for (i = 0; i < PAINTED; i++) if (s->skin[i].on) { s->skin[i].level = 0; renew(&s->skin[i], m, TEXELS); }
+        s->splash = s->soak = s->odo = 0;
         return;
     }
     dt = least(dt, .05f); s->dt = dt; s->frame++;
+    soil(s, m, dt); stride(s, c, m, b);
+    for (i = 0; i < PRINTS; i++) if (s->print[i].wet > 0 && (s->print[i].age += dt) > 60) s->print[i].wet = 0;
     for (i = 0; i < DROPS; i++) {
         Drop *d = &s->drop[i];
         if (d->life <= 0) continue;
@@ -378,7 +583,7 @@ void tick(Guest *c, u8 *m, u8 *b)
         if (!enemy(m, p)) { o->person = 0; forget(s, p); continue; }
         if (living(m, p)) {                                    /* o jogo reaproveita as fichas: gente nova nasce inteira */
             if (o->cut) forget(s, p);
-            o->cut = 0; o->dead = 0; o->shots = o->trunk = o->pools = 0; o->shake = 0; continue;
+            o->cut = 0; o->dead = 0; o->shots = o->trunk = o->pools = 0; o->shake = 0; walk(s, c, m, b, o, dt); continue;
         }
         if (o->wet && o->dead >= 0 && (o->dead += dt) > 1.5f) {     /* a poça embaixo do corpo */
             o->dead = -1;
@@ -590,6 +795,16 @@ void paint(Guest *c, u8 *m, u8 *b)
         e = mul(unit(cross(way, add(d->p, q.eye, -1))), r); tail = add(d->p, way, -len);
         quad(&q, add(d->p, way, r), add(d->p, e, 1), tail, add(d->p, e, -1), red(.95f, 1.2f), red(.92f, 1), red(.30f, .9f), red(.92f, 1));
     }
+    for (i = 0; i < PRINTS; i++) {                             /* pegadas: as travas da sola, cinco na frente e três no salto */
+        static const signed char at[8] = {125, 100, 75, 50, 25, -60, -85, -110}; static const u8 half[8] = {28, 40, 46, 46, 40, 32, 34, 28};
+        Print *z = &s->print[i]; V x = z->way, y = cross(z->way, z->n), d = add(z->p, q.eye, -1); float a = z->wet * least(1, 3 - z->age*.05f), dry = 1 - .42f*least(1, z->age * .025f); int j;
+        if (z->wet <= 0 || dot(d, d) > 400 || (dot(d, d) > 9 && dot(d, look) < 0)) continue;
+        for (k = 0; k < 16; k++) {
+            float wide_ = half[k/2] * (k & 1 ? -.001f : .001f); V o = add(z->p, x, at[k/2] * .001f), e = add(add(o, y, wide_), x, -.009f); u32 tint[4];
+            for (j = 0; j < 4; j++) tint[j] = red(a * (.42f + .58f*noise(z->seed + k*37 + j*11)), .72f*dry);
+            quad(&q, add(o, x, .0095f), add(e, x, .0085f), add(e, x, -.0085f), add(o, x, -.0095f), tint[0], tint[1], tint[2], tint[3]);
+        }
+    }
     side = unit(cross(look, vec(0, 1, 0))); up = cross(side, look);
     if (g->mode == FULL) for (i = 0; i < BODIES; i++) {        /* a carne nos cortes do corpo */
         Body *o = &s->body[i]; u32 p = o->person;
@@ -614,6 +829,17 @@ void paint(Guest *c, u8 *m, u8 *b)
     for (i = 0; i < PUFFS; i++) {
         Puff *f = &s->puff[i]; float t = f->age * 2;
         if (f->r > 0) blot(&q, f->p, side, up, f->r * (.6f + 1.9f*root(t)), 16, .38f, i*13, .40f, red(.42f*(1 - t), 1.7f), red(.20f*(1 - t), 1.6f), red(0, 1.5f));
+    }
+    side = P(I(GAME)+0x100); up = P(I(GAME)+0x110);
+    for (i = 0; i < SPOTS; i++) {                              /* sangue nos olhos: logo à frente da câmera, por cima de tudo */
+        Spot *z = &s->spot[i]; float a = least(1, 2*(1 - z->age/z->life)), tall = z->r > .028f ? 1 + .5f*least(1, z->age*.4f) : 1; V at;
+        if (z->r <= 0) continue;
+        at = add(add(add(q.eye, look, NEAR), side, z->x*NEAR), up, z->y*NEAR);
+        blot(&q, at, side, mul(up, tall), z->r*NEAR, z->r > .02f ? 26 : 12, .34f, z->seed, .24f, red(.46f*a, .95f), red(.74f*a, .62f), red(0, .55f));
+        if (z->r > .02f) for (k = 0; k < 6; k++) {
+            float w = 6.2831853f*noise(z->seed + k*19), e = z->r * NEAR * (1.15f + 1.3f*noise(z->seed + k*23)); V o = add(mul(side, turn(w)), up, wave(w));
+            dot6(&q, add(at, o, e), o, cross(o, look), z->r*NEAR*(.05f + .10f*noise(z->seed + k*29)), 1.5f, red(.62f*a, .75f));
+        }
     }
     flush(&q);
     keep(c, save);

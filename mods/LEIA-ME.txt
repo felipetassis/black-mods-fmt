@@ -11,6 +11,8 @@ menu_mods
   SPIDER (segurar Z lança uma teia: ON puxa, SWING balança; soltar Z
   mantém o embalo e o Espaço salta) e GORE (BLOOD só sangra; FULL também
   arranca cabeça, braços e pernas, até de quem já está no chão).
+  Com GORE ligado, quem pisa no sangue deixa pegadas, e matar de perto
+  suja a tela, a arma e a manga, que vão limpando sozinhas.
   Já está instalado. Feche o jogo antes de usar os comandos.
   Instalar:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py"
   Desfazer:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py" desfazer

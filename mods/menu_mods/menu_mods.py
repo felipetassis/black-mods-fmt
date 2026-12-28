@@ -36,6 +36,8 @@ Usado por instalar.py. Põe tudo numa seção nova do programa, a .skin:
   desenha o corpo sem os ossos do pedaço e mais uma vez só com eles, onde o pedaço está. Fica em gore.c.
   As balas do jogo ignoram quem já parou no chão; o mod compara cada bala com esses corpos, que também sangram
   e perdem membros. As explosões também passam por eles.
+  Quem pisa numa poça deixa pegadas. Matar de perto respinga na tela e pinta de sangue as texturas da arma e da
+  manga, direto na memória do jogo; em 40 segundos sem respingo, elas voltam ao original.
 Os endereços valem só para esta versão do jogo.
 """
 import struct
