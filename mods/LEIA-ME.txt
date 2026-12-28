@@ -13,6 +13,10 @@ menu_mods
   arranca cabeça, braços e pernas, até de quem já está no chão).
   Com GORE ligado, quem pisa no sangue deixa pegadas, e matar de perto
   suja a tela, a arma e a manga, que vão limpando sozinhas.
+  BODIES em STAY deixa os mortos no mapa até o fim da fase (até 100).
+  FRIENDLY FIRE em ON deixa você ferir e matar os companheiros de equipe.
+  Outro nasce no lugar uns 15 segundos depois. Quem está numa cena da
+  história continua protegido.
   Já está instalado. Feche o jogo antes de usar os comandos.
   Instalar:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py"
   Desfazer:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py" desfazer

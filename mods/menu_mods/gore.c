@@ -14,7 +14,7 @@ void *memset(void *, int, unsigned long long);                 /* e esta para li
 void *memset(void *to, int v, unsigned long long n) { unsigned long long i; for (i = 0; i < n; i++) ((volatile u8 *)to)[i] = (u8)v; return to; }
 
 enum { OFF, BLOOD, FULL };
-enum { BONES = 25, JOINTS = 9, BODIES = 64, PIECES = 40, DROPS = 1100, SMALL = 128, STAINS = 224, PUFFS = 40, PRINTS = 120, SPOTS = 28, PAINTED = 6, TEXELS = 512*512 };
+enum { BONES = 25, JOINTS = 9, GHOSTS = 100, BODIES = 64 + GHOSTS, PIECES = 80, DROPS = 1100, SMALL = 128, STAINS = 224, PUFFS = 40, PRINTS = 120, SPOTS = 28, PAINTED = 6, TEXELS = 512*512 };
 typedef struct { float a[16]; } M;                             /* linhas: três eixos e a posição */
 typedef struct { V p, v; float r, life, floor; } Drop;
 typedef struct { V p, n, way; float r, wait, age, slow, more; int seed; } Stain;
@@ -42,16 +42,22 @@ typedef struct {
     float clock, dt; int frame, drops, stains, puffs, pieces; u32 seed;
     Body body[BODIES]; Piece piece[PIECES]; Drop drop[DROPS]; Stain stain[STAINS]; Puff puff[PUFFS]; M old[BONES]; int big;
     Print print[PRINTS]; Spot spot[SPOTS]; int prints, spots, side; V was; float odo, soak;         /* passos do jogador */
-    float splash, since; u32 look; Skin skin[PAINTED];         /* respingo pedido neste quadro; tempo desde o último; onde está a busca de texturas */
+    float splash, since; u32 look; struct { u32 at, sum; } ghost[GHOSTS]; int queued[3], busy; float shown; Skin skin[PAINTED];         /* respingo pedido neste quadro; tempo desde o último; onde está a busca de texturas */
 } State;
-typedef struct { int mode, pad; State *s; } Gore;
+typedef struct { int mode, stay; State *s; int friendly, let; float lost[3]; } Gore;       /* opções GORE, BODIES e FRIENDLY FIRE; let = este golpe vale contra a equipe */
 
 #define GORE 0xDF3CD0
 #define ALLOC 0xD60B48
 #define HURT 0x7EA340
 #define BLAST 0x7CFB60
+#define PUNCH 0x7D01F0
+#define SQUAD 0x2D1988
 #define BOOM 0x7D2A90
 #define GAME 0x2D45D4
+#define RELEASE 0x7A1E90
+#define ENQUEUE 0x5E8530
+#define PERSON 0x777BF0
+#define QUEUE 0x2D67F4
 #define NEAR .30f                                              /* a que distância dos olhos fica o sangue da tela */
 
 /* o osso de que cada osso depende, igual em todas as pessoas do jogo, e os ossos onde se corta */
@@ -66,7 +72,8 @@ static V row(const float *a) { return vec(a[0], a[1], a[2]); }
 static void set(float *a, V v) { a[0] = v.x; a[1] = v.y; a[2] = v.z; }
 static V rotate(const M *w, V v) { return add(add(mul(row(w->a), v.x), row(w->a+4), v.y), row(w->a+8), v.z); }
 static V place(const M *w, V v) { return add(rotate(w, v), row(w->a+12), 1); }
-static int enemy(u8 *m, u32 p) { return I(p+0xC4) == 1 && I(p+0x39C) == 1; }
+/* quem sangra e perde membros: os inimigos e, com FRIENDLY FIRE, também os aliados */
+static int enemy(u8 *b, u8 *m, u32 p) { return I(p+0xC4) == 1 && (I(p+0x39C) == 1 || (!I(p+0x39C) && ((Gore *)(b + GORE))->friendly == 1)); }
 static int living(u8 *m, u32 p) { return !I(p+0x384) && F(p+0x2F0) > 0; }
 
 static State *state(u8 *m, u8 *b)
@@ -74,12 +81,118 @@ static State *state(u8 *m, u8 *b)
     Gore *g = (Gore *)(b + GORE);
     if (!g->s) {
         g->s = (*(State *(**)(void *, unsigned long long, u32, u32))(b + ALLOC))(0, sizeof(State), 0x3000, 4);
-        if (g->s) { g->s->seed = 0x5EED; g->s->clock = F(I(GAME)+0x20); }
+        if (g->s) { g->s->seed = 0x5EED; g->s->shown = -1; g->s->clock = F(I(GAME)+0x20); }
     }
     return g->s;
 }
 
 static void forget(State *s, u32 p) { int i; for (i = 0; i < PIECES; i++) if (s->piece[i].person == p) s->piece[i].person = 0; }
+
+/* ---- BODIES: os corpos que ficam ----
+   Quando o jogo solta um morto para reaproveitar a vaga, o mod copia antes tudo o que o desenho dele usa: a ficha,
+   a roupa, a pose e as peças presas (capacete, óculos). A cópia fica numa faixa de endereços do Xbox que o jogo não
+   usa, e a própria rotina do jogo a desenha. Para o resto de gore.c ela é um morto como outro qualquer. */
+enum { GHOST = 0xA0000000, ROOM = 0x3000, SKELETON = 0x400, RIG = 0x500, SHAPE = 0x580, MAP = 0x600, CLOTH = 0x800, TINT = 0xC00, PARTS = 0x1000, PLACES = 0x1200, POSE = 0x1800, SKINS = 256 };
+#define WAITING 0xA0200000u       /* a fila das peles, maior */
+
+static int inside(u32 a) { return a - 0x80000000 < 0x3FFF000 && !(a & 3); }
+static void copy(u8 *m, u32 to, u32 from, int bytes) { int i; for (i = 0; i < bytes; i += 4) I(to+i) = I(from+i); }
+
+/* soma do modelo da pessoa: se mudar, o jogo trocou de fase e o corpo não pode mais ser desenhado */
+static u32 model_sum(u8 *m, u32 ids)
+{
+    u32 mesh, sum = 1, list; int i, n;
+    if (!inside(ids) || !inside(mesh = I(ids))) return 0;
+    for (i = 0; i < 0x70; i += 4) sum = sum*31 + I(mesh+i);
+    n = (int)I(mesh+0x24); list = I(mesh+0x1C);
+    if (n < 1 || n > 16 || !inside(list) || !inside(I(mesh+0x20)) || !inside(I(mesh+0x54)) || C(mesh+0x5C) < BONES || C(mesh+0x5C) > 60) return 0;
+    for (i = 0; i < n*0x1C; i += 4) sum = sum*31 + I(list+i);
+    return sum ? sum : 1;
+}
+
+static void vanish(State *s, int k)
+{
+    int i; u32 at = s->ghost[k].at;
+    if (!at) return;
+    s->ghost[k].at = 0; forget(s, at);
+    for (i = 0; i < BODIES; i++) if (s->body[i].person == at) s->body[i].person = 0;
+}
+
+static void embalm(State *s, u8 *m, u8 *b, u32 p)
+{
+    u32 ids = I(p+0x320), sk = I(p+0x328), rig, shape, pose, map, mesh, list, g, sum; int i, k = -1, n, most_ = 0; float far = -1; V eye = P(I(GAME)+0x130);
+    if (!(sum = model_sum(m, ids)) || !inside(sk) || !inside(rig = I(sk+0x54)) || !inside(shape = I(sk+0x50)) || !inside(pose = I(rig+0x50)) || !inside(map = I(shape+0x34)) || !inside(I(p+0x34C)) || !inside(I(p+0x350))) return;
+    mesh = I(ids); n = C(mesh+0x5C); list = I(mesh+0x20);
+    for (i = 0; i < n; i++) { int j = (int)I(map+4*i); if (j > 95 || j < -1) return; if (j > most_) most_ = j; }
+    for (i = 0; i < (int)I(mesh+0x24); i++) if (*(short *)&C(list+6*i) < 0 || *(short *)&C(list+6*i) > 0x3C0 || *(short *)&C(list+6*i+2) < 0 || *(short *)&C(list+6*i+2) > 0x3A0) return;
+    /* sem vaga, sai o corpo mais longe do jogador */
+    for (i = 0; i < GHOSTS && (k < 0 || s->ghost[k].at); i++) {
+        float d = s->ghost[i].at ? size(add(P(s->ghost[i].at+0xA0), eye, -1)) : 1e9f;
+        if (d > far) { far = d; k = i; }
+    }
+    vanish(s, k); g = GHOST + k*ROOM;
+    if (!(*(void *(**)(void *, unsigned long long, u32, u32))(b + ALLOC))(m + g, ROOM, 0x1000, 4)) return;
+    copy(m, g, p, 0x3C0); copy(m, g+MAP, map, 4*n); copy(m, g+CLOTH, I(p+0x34C), 0x400); copy(m, g+TINT, I(p+0x350), 0x400); copy(m, g+POSE, pose, 64*(most_+1));
+    I(g+SKELETON+0x50) = g+SHAPE; I(g+SKELETON+0x54) = g+RIG; I(g+RIG+0x50) = g+POSE; I(g+SHAPE+0x34) = g+MAP;
+    I(g+8) = I(g+0xC) = I(g+0x29C) = I(g+0x324) = I(g+0x340) = I(g+0x348) = 0;
+    I(g+0x328) = g+SKELETON; I(g+0x34C) = g+CLOTH; I(g+0x350) = g+TINT;
+    for (i = 0; i < 8; i++) {
+        u32 part = I(p+0x258+4*i), at;
+        I(g+0x258+4*i) = 0;
+        if (!inside(part) || !inside(at = I(part+8)) || C(part+0x19) > 3) continue;
+        copy(m, g+PARTS+0x40*i, part, 0x20); copy(m, g+PLACES+0x80*i, at, 0x80);
+        I(g+PARTS+0x40*i) = g; I(g+PARTS+0x40*i+4) = 0; I(g+PARTS+0x40*i+8) = g+PLACES+0x80*i; I(g+0x258+4*i) = g+PARTS+0x40*i;
+    }
+    s->ghost[k].at = g; s->ghost[k].sum = sum;
+    /* os cortes, o sangue e os pedaços passam a ser da cópia */
+    for (i = 0; i < BODIES; i++) if (s->body[i].person == p) s->body[i].person = g;
+    for (i = 0; i < PIECES; i++) if (s->piece[i].person == p) s->piece[i].person = g;
+}
+
+/* o jogo vai soltar esta pessoa */
+void release(Guest *c, u8 *m, u8 *b)
+{
+    Gore *g = (Gore *)(b + GORE); u32 p = c->ecx; State *s;
+    if (g->stay == 1 && inside(p) && I(p) - 0x28C000 < 0x1000 && enemy(b, m, p) && I(p+0x384) == 2 && I(GAME) && (s = state(m, b))) embalm(s, m, b, p);
+    ((Fn)(b + RELEASE))(c, m);
+}
+
+/* A fila das peles só comporta 32 pessoas. Como o port já faz com outras filas, ela passa para um lugar maior. */
+static int roomy(u8 *m, u8 *b, u32 q)
+{
+    int n = (int)I(q+8);
+    if (I(q) == WAITING) return 1;
+    if (!I(q) || !I(q+4) || n < 0 || n > (int)I(q+0xC) || I(q+0xC) >= SKINS) return 0;
+    if (!(*(void *(**)(void *, unsigned long long, u32, u32))(b + ALLOC))(m + WAITING, 0x2000, 0x1000, 4)) return 0;
+    copy(m, WAITING, I(q), 20*n); copy(m, WAITING + 20*SKINS, I(q+4), 8*n);
+    I(q) = WAITING; I(q+4) = WAITING + 20*SKINS; I(q+0xC) = SKINS;
+    return 1;
+}
+
+/* O jogo põe na fila cada peça que vai desenhar. Quando a fila recomeça, os corpos guardados entram nela. */
+void enqueue(Guest *c, u8 *m, u8 *b)
+{
+    Gore *g = (Gore *)(b + GORE); State *s = g->s; u32 q = I(QUEUE) + 0xCA6C; int i, fresh = 0;
+    if (s && g->stay == 1 && !s->busy && I(QUEUE) && I(GAME)) {
+        for (i = 0; i < 3; i++) { if ((int)I(q+0x18*i+8) < s->queued[i]) fresh = 1; }
+        if (s->shown != F(I(GAME)+0x20)) fresh = 1;
+        if (fresh && roomy(m, b, q+0x18)) {
+            unsigned long long save[0x2A]; V eye = P(I(GAME)+0x130), look = P(I(GAME)+0x120);
+            keep(save, c); s->busy = 1; s->shown = F(I(GAME)+0x20);
+            for (i = 0; i < GHOSTS; i++) if (s->ghost[i].at) {
+                u32 at = s->ghost[i].at; V d = add(P(at+0xA0), eye, -1); float far = size(d);
+                if (far > 150 || (far > 4 && dot(d, look) < .25f*far) || (int)I(q+0x18+8) + 48 > SKINS) continue;
+                if (model_sum(m, I(at+0x320)) != s->ghost[i].sum) { vanish(s, i); continue; }
+                c->ecx = at; c->esp = (((u32 *)save)[4] - 0x400) & ~15u; I(c->esp) = 0x1C6180; I(c->esp+4) = 1;
+                ((Fn)(b + PERSON))(c, m);
+                keep(c, save);
+            }
+            s->busy = 0;
+        }
+        for (i = 0; i < 3; i++) s->queued[i] = (int)I(q+0x18*i+8);
+    }
+    ((Fn)(b + ENQUEUE))(c, m);
+}
 
 /* a ficha da pessoa; sem vaga, sai quem está há mais tempo sem aparecer */
 static Body *find(State *s, u32 p)
@@ -377,13 +490,71 @@ static void sever(State *s, Guest *c, u8 *m, u8 *b, Body *o, int k, V dir, float
     burst(s, c, m, b, o->joint[k], unit(add(dir, o->out[k], .7f)), 1.4f);
 }
 
+/* ---- FRIENDLY FIRE ----
+   O jogo ignora todo dano nos três companheiros de equipe (tipos 1Dh a 1Fh). Só pode morrer quem ele sabe repor: quem
+   ocupa uma das três vagas da equipe, porque outro igual nasce quando a vaga é liberada (refill). Os que a missão cria fora das vagas e os que
+   estão no meio de uma cena (+3B0h) são necessários para a história e continuam protegidos. */
+static int mate(u8 *m, u32 p) { u32 ai = I(p+0x324); return I(p+0xC4) == 1 && !I(p+0x39C) && ai && I(ai+0x90) == 1 && I(ai+0xCA8) - 0x1D < 3; }
+static int spare(u8 *m, u32 p)
+{
+    u32 q = I(SQUAD); int i, k;
+    if (!q || C(p+0x3B0)) return 0;
+    q += 0x22900; k = (signed char)C(q+0x54);
+    if (k < 0 || k > 1) return 0;
+    for (i = 0; i < 3; i++) if (I(q+0x74+4*i) == p) return C(q + (i + 4*k + 3)*48 + 0x24) == 1;
+    return 0;
+}
+/* golpe do jogador: devolve 0 quando o jogo vai ignorá-lo. Os companheiros nascem com vida sem fim; aqui ela vira a de um soldado */
+static int allow(Gore *g, u8 *m, u32 p, int mine)
+{
+    if (!mate(m, p)) return 1;
+    if (g->friendly != 1 || !mine || I(p+0x384) || !spare(m, p)) return 0;
+    if (F(p+0x2F0) > 100) F(p+0x2F0) = 100;
+    g->let = 1;
+    return 1;
+}
+/* O jogo não conta com a morte da equipe: a vaga continua no morto, que fica sem inteligência, e o jogo trava quando outro
+   companheiro o consulta. Aqui a vaga é esvaziada na hora. O jogo cria um substituto em toda vaga vazia cujo registro
+   tem 1 em +24h; o 2 o segura por 15 segundos, ou até 60 se o jogador estiver vendo o lugar onde ele nasce */
+static void refill(Gore *g, u8 *m)
+{
+    u32 q = I(SQUAD), game = I(GAME); int i, k; float now;
+    if (!q || !game) return;
+    q += 0x22900; k = (signed char)C(q+0x54); now = F(game+0x20);
+    if (k < 0 || k > 1) return;
+    for (i = 0; i < 3; i++) {
+        u32 at = q + 0x74 + 4*i, record = q + (i + 4*k + 3)*48, p = I(at);
+        if (p && (I(p+0x384) || F(p+0x2F0) <= 0 || !mate(m, p))) {
+            I(at) = 0;
+            if (C(record+0x24) == 1) { C(record+0x24) = 2; g->lost[i] = now; }
+        } else if (!p && C(record+0x24) == 2) {
+            float ago = now - g->lost[i]; V to = add(P(record+0x10), P(game+0x130), -1);
+            if (ago < 0 || ago >= 60 || (ago >= 15 && (dot(to, to) > 3600 || dot(to, P(game+0x120)) <= 0))) C(record+0x24) = 1;
+        }
+    }
+}
+static int player(u8 *m, u32 p) { return p && I(p+0xC4) == 2; }
+
+/* coronhada: o jogo a ignora em qualquer aliado */
+void punch(Guest *c, u8 *m, u8 *b)
+{
+    Gore *g = (Gore *)(b + GORE); u32 p = c->ecx;
+    if (mate(m, p)) allow(g, m, p, player(m, I(c->esp+0x10)));
+    ((Fn)(b + PUNCH))(c, m);
+    if (g->let) refill(g, m);
+    g->let = 0;
+}
+
 /* tiro num personagem: o jogo faz o dano dele e o sangue vem depois */
 void hurt(Guest *c, u8 *m, u8 *b)
 {
     Gore *g = (Gore *)(b + GORE); u32 p = c->ecx, at = I(c->esp+4), way = I(c->esp+8); State *s; Body *o; V hit, dir; int on;
-    on = (g->mode == BLOOD || g->mode == FULL) && enemy(m, p) && at && way;
+    on = (g->mode == BLOOD || g->mode == FULL) && enemy(b, m, p) && at && way;
+    if (!allow(g, m, p, player(m, I(c->esp+0x18)))) on = 0;
     if (on) { hit = P(at); dir = unit(P(way)); }
     ((Fn)(b + HURT))(c, m);
+    if (g->let) refill(g, m);
+    g->let = 0;
     if (!on || !(s = state(m, b))) return;
     o = find(s, p);
     /* chumbos do mesmo tiro dividem o sangue, para não encher a tela de uma vez */
@@ -416,7 +587,7 @@ static void corpse(Guest *c, u8 *m, u8 *b, V from, V to, u32 who)
     dir = unit(add(to, from, -1)); to = add(to, dir, .25f);    /* a bala entra um pouco no chão: o corpo está encostado nele */
     for (i = 0; i < BODIES; i++) {
         Body *q = &s->body[i]; float near_ = 1, first = 2, wide_; V p = from; int b_ = 0;
-        if (!q->person || !q->seen || I(q->person+0x384) != 2 || !enemy(m, q->person) || size(add(q->bone[2], P(q->person+0xA0), -1)) > 4) continue;
+        if (!q->person || !q->seen || I(q->person+0x384) != 2 || !enemy(b, m, q->person) || size(add(q->bone[2], P(q->person+0xA0), -1)) > 4) continue;
         wide_ = .10f * least(1, size(add(q->bone[2], from, -1)) * .04f);       /* de longe o corpo é um alvo pequeno: folga maior */
         for (j = 2; j < BONES; j++) {
             V a = q->bone[parent[j]], e = q->bone[j];
@@ -471,9 +642,12 @@ void shot(Guest *c, u8 *m, u8 *b)
 void blast(Guest *c, u8 *m, u8 *b)
 {
     Gore *g = (Gore *)(b + GORE); u32 p = c->ecx, at = I(c->esp+0x10); State *s; Body *o; V from; int on, i, n;
-    on = (g->mode == BLOOD || g->mode == FULL) && enemy(m, p) && living(m, p) && at;
+    on = (g->mode == BLOOD || g->mode == FULL) && enemy(b, m, p) && living(m, p) && at;
+    if (!allow(g, m, p, (I(c->esp+0x18) & ~1u) == 2)) on = 0;     /* 2 e 3: explosões causadas pelo jogador */
     if (on) from = P(at);
     ((Fn)(b + BLAST))(c, m);
+    if (g->let) refill(g, m);
+    g->let = 0;
     if (!on || living(m, p) || !(s = state(m, b))) return;
     o = find(s, p);
     {
@@ -494,7 +668,7 @@ void boom(Guest *c, u8 *m, u8 *b)
     if (!s || !at || (g->mode != BLOOD && g->mode != FULL) || !(wide_ > .3f)) return;
     for (i = 0; i < BODIES; i++) {
         Body *o = &s->body[i]; V mid, d, hit, w; float far;
-        if (!o->person || !o->seen || I(o->person+0x384) != 2 || !enemy(m, o->person) || size(add(o->bone[2], P(o->person+0xA0), -1)) > 4) continue;
+        if (!o->person || !o->seen || I(o->person+0x384) != 2 || !enemy(b, m, o->person) || size(add(o->bone[2], P(o->person+0xA0), -1)) > 4) continue;
         mid = vec(o->bone[2].x, o->bone[2].y + .25f, o->bone[2].z); d = add(mid, from, -1); far = size(d);
         if (far > wide_ || (ray(c, m, b, vec(from.x, from.y + .35f, from.z), mid, &hit, &w) && size(add(hit, mid, -1)) > .5f)) continue;      /* longe ou atrás de uma parede */
         d = unit(add(d, vec(0, .6f, 0), 1));
@@ -549,8 +723,10 @@ static void fly(State *s, Guest *c, u8 *m, u8 *b, Piece *q, float dt)
 void tick(Guest *c, u8 *m, u8 *b)
 {
     Gore *g = (Gore *)(b + GORE); State *s = g->s; float now = F(I(GAME)+0x20), dt; int i, k;
+    refill(g, m);
     if (!s || now == s->clock) return;
     dt = now - s->clock; s->clock = now;
+    if (dt < 0 || dt > 2 || g->stay != 1) for (i = 0; i < GHOSTS; i++) vanish(s, i);
     if (dt < 0 || dt > 2 || (g->mode != BLOOD && g->mode != FULL)) {       /* outra fase, ou desligado: tudo limpo */
         for (i = 0; i < BODIES; i++) s->body[i].person = 0;
         for (i = 0; i < PIECES; i++) s->piece[i].person = 0;
@@ -580,7 +756,7 @@ void tick(Guest *c, u8 *m, u8 *b)
     for (i = 0; i < BODIES; i++) {
         Body *o = &s->body[i]; u32 p = o->person;
         if (!p) continue;
-        if (!enemy(m, p)) { o->person = 0; forget(s, p); continue; }
+        if (!enemy(b, m, p)) { o->person = 0; forget(s, p); continue; }
         if (living(m, p)) {                                    /* o jogo reaproveita as fichas: gente nova nasce inteira */
             if (o->cut) forget(s, p);
             o->cut = 0; o->dead = 0; o->shots = o->trunk = o->pools = 0; o->shake = 0; walk(s, c, m, b, o, dt); continue;
@@ -652,7 +828,7 @@ void model(Guest *c, u8 *m, u8 *b, Fn original)
     own = I(sp+0x14); mat = I(sp+0xC);
     if ((g->mode != BLOOD && g->mode != FULL) || own < 0x80000000 || !mat || C(mat) < 5 || C(mat) > 7) { original(c, m); return; }
     p = own - 0x2C8;
-    if (I(p) - 0x28C000 >= 0x1000 || !enemy(m, p) || !(ids = I(p+0x320)) || !(s = state(m, b))) { original(c, m); return; }
+    if (I(p) - 0x28C000 >= 0x1000 || !enemy(b, m, p) || !(ids = I(p+0x320)) || !(s = state(m, b))) { original(c, m); return; }
     pose = I(mat+8); map = I(mat+0xC); n = C(mat+0x18);
     if (!pose || !map || n < BONES || n > 60) { original(c, m); return; }
     /* o osso 0 não tem matriz: na tabela do jogo ele vale -1, e aqui fica com a do osso 1 */

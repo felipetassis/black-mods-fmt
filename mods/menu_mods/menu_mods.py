@@ -37,7 +37,11 @@ Usado por instalar.py. Põe tudo numa seção nova do programa, a .skin:
   As balas do jogo ignoram quem já parou no chão; o mod compara cada bala com esses corpos, que também sangram
   e perdem membros. As explosões também passam por eles.
   Quem pisa numa poça deixa pegadas. Matar de perto respinga na tela e pinta de sangue as texturas da arma e da
-  manga, direto na memória do jogo; em 40 segundos sem respingo, elas voltam ao original.
+  manga, direto na memória do jogo; em 40 segundos sem respingo, elas voltam ao original;
+- BODIES: em STAY, os mortos ficam no mapa até o fim da fase, até 100 deles. Quando o jogo solta o corpo para
+  reaproveitar a vaga, gore.c guarda uma cópia e a põe na fila de desenho do próprio jogo;
+- FRIENDLY FIRE: em ON, tiro, explosão e coronhada do jogador ferem e matam os companheiros de equipe. Só morre
+  quem o jogo repõe sozinho; quem está numa cena ou foi criado só para a missão continua protegido. Fica em gore.c.
 Os endereços valem só para esta versão do jogo.
 """
 import struct
@@ -76,6 +80,7 @@ BODY = SHOT + 96         # distância entre o jogador e o corpo físico dele (16
 WEB = SHOT + 112         # spider; o resto do estado da teia vem em seguida, como em web.c
 FLIGHT = WEB + 4         # 1 no ar depois de soltar a teia
 GORE = SHOT + 208        # gore; em +8 fica o endereço da memória que gore.c pede ao Windows
+LET = GORE + 20          # 1 enquanto um golpe do jogador vale contra a equipe
 # opção, nome no menu, nome no black.toml, onde fica, valores
 OPTIONS = (
     (0x19, b'ONE SHOT KILL', b'one_shot_kill', SHOT, (b'OFF', b'ON', b'BLAST')),
@@ -92,6 +97,8 @@ OPTIONS = (
     (0x24, b'NO CLIP', b'no_clip', CLIP, (b'OFF', b'ON')),
     (0x25, b'SPIDER', b'spider', WEB, (b'OFF', b'ON', b'SWING')),
     (0x26, b'GORE', b'gore', GORE, (b'OFF', b'BLOOD', b'FULL')),
+    (0x27, b'BODIES', b'bodies', GORE + 4, (b'OFF', b'STAY')),
+    (0x28, b'FRIENDLY FIRE', b'friendly_fire', GORE + 16, (b'OFF', b'ON')),
 )
 
 
@@ -248,7 +255,7 @@ def add_menu(data, skins):
     k = code().x('4585C0').j('74', 'skip').r('803D', BOOM, '00').j('74', 'hurt').x('458D88C4000000 42833C0A02').j('74', 'skip')
     spare = k.at('hurt').r('E9', 0x1407906A2).at('skip').r('E9', 0x1407906D9).done()
     # morte causada pelo jogador: em PER KILL, devolve vida a ele, até o máximo (+3D0h)
-    k = code().r('833D', HEALTH, '02').j('75', 'blast').x('8D8BE8000000 8B0C0F 85C9').j('74', 'blast')
+    k = code().r('833D', HEALTH, '02').j('75', 'blast').r('833D', LET, '00').j('75', 'blast').x('8D8BE8000000 8B0C0F 85C9').j('74', 'blast')
     k = k.x('83BC0FC400000002').j('75', 'blast').x('83BC0F8403000000').j('75', 'blast').x('4883EC10 0F110424 F30F10840FF0020000')
     k = k.r('F30F5805', gain).x('F30F5D840FD0030000 F30F11840FF0020000 0F100424 4883C410').at('blast')
     # e, em BLAST, morte 2 (explosão) primeiro na fila, com força 160
@@ -378,7 +385,7 @@ def add_menu(data, skins):
             q = base-N+u+4+2*((sec[base-N+u+2]+1) & ~1); struct.pack_into('<3I', sec, q, *(x+base-B for x in struct.unpack_from('<3I', sec, q)))
         rows.extend(tuple(x+base-B for x in row) for row in table)
         return [base+x for x in start]
-    step, sketch = native('web.bin', 2); tick, blood, hurt, blast, body, shot, burst = native('gore.bin', 7)
+    step, sketch = native('web.bin', 2); tick, blood, hurt, blast, body, shot, burst, free, line, punch = native('gore.bin', 10)
 
     # raio x: rcx = registradores do Xbox, rdx = memória do Xbox; o 5º argumento é um pedaço do dono do modelo
     model = code().x('56574883EC38').r('E9', 0x14063ca56).done()
@@ -396,7 +403,7 @@ def add_menu(data, skins):
     # o desenho entra no fim dos rastros das balas, antes de o jogo desfazer os ajustes deles
     k = code().x('56 57 4883EC28 4889CE 4889D7').r('4C8D05', B).r('E8', blood).x('4889F1 4889FA').r('4C8D05', B).r('E8', sketch).x('4889F1 4889FA 4883C428 5F 5E')
     thread = k.r('E9', 0x1403F8C70); thread.done()
-    wounds = [code().r('4C8D05', B).r('E9', x).done() for x in (hurt, blast, shot, burst)]
+    wounds = [code().r('4C8D05', B).r('E9', x).done() for x in (hurt, blast, shot, burst, free, line, punch)]
 
     # sem colisão, só com o controle normal do jogador, que fica em +4F0h (os outros são de cenas e armas fixas)
     # rsi = registradores do Xbox, rdi = memória, ebx = pessoa, ebp = controle dela
@@ -434,6 +441,16 @@ def add_menu(data, skins):
     jump(0x1407D01E0, b'\xe9'+r32(0x1407D01E5, 0x1407CFB60), wounds[1])
     put(0x1407C4DEF, b'\xe8'+r32(0x1407C4DF4, 0x1407C4390), b'\xe8'+r32(0x1407C4DF4, wounds[2]))
     jump(0x1407D32D0, b'\xe9'+r32(0x1407D32D5, 0x1407D2A90), wounds[3])
+    jump(0x1407A2200, b'\xe9'+r32(0x1407A2205, 0x1407A1E90), wounds[4])
+    jump(0x1405E86A0, b'\xe9'+r32(0x1405E86A5, 0x1405E8530), wounds[5])
+    jump(0x1407D06C0, b'\xe9'+r32(0x1407D06C5, 0x1407D01F0), wounds[6])
+    # onde o jogo ignora o dano na equipe (tiro e explosão) e em aliados (coronhada): LET libera
+    k = code().x('83FD03').j('73', 'go').r('833D', LET, '00').j('75', 'go').r('E9', 0x1407EA4E0).at('go').r('E9', 0x1407EA8F3)
+    jump(0x1407EA4D7, '83FD03'+(b'\x0f\x83'+r32(0x1407EA4E0, 0x1407EA8F3)).hex(), k.done())
+    k = code().x('4183F903').j('73', 'go').r('833D', LET, '00').j('75', 'go').r('E9', 0x1407CFDA8).at('go').r('E9', 0x1407CFD77)
+    jump(0x1407CFD71, '4183F9037231', k.done())
+    k = code().x('4585D2').j('75', 'go').r('833D', LET, '00').j('75', 'go').r('E9', 0x1407D0614).at('go').r('E9', 0x1407D0252)
+    jump(0x1407D0249, '4585D2'+(b'\x0f\x84'+r32(0x1407D0252, 0x1407D0614)).hex(), k.done())
     jump(0x1400E1EA2, '0F11442468', ticket)
     jump(0x1400E3391, '41837D1000', reader)
     jump(0x1400CCF27, b'\xf2\x0f\x10\x05'+r32(0x1400CCF2F, 0x140BF4E20), depth)

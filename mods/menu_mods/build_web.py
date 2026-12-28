@@ -5,7 +5,7 @@ Cada .bin tem: onde começa cada função de PARTS, quantas linhas há na tabela
 import struct, subprocess, tempfile
 from pathlib import Path
 
-PARTS = {"web": ("step", "draw"), "gore": ("tick", "paint", "hurt", "blast", "model", "shot", "boom")}
+PARTS = {"web": ("step", "draw"), "gore": ("tick", "paint", "hurt", "blast", "model", "shot", "boom", "release", "enqueue", "punch")}
 HERE = Path(__file__).resolve().parent
 VC = sorted(Path("C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC").glob("*"))[-1] / "bin/Hostx64/x64"
 
