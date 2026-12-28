@@ -1,0 +1,3 @@
+# guarda cada arquivo exatamente como está, sem trocar os fins de linha
+* -text
+*.bin binary

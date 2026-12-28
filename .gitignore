@@ -1,0 +1,18 @@
+# Este repositório guarda só os mods. Tudo o que é do jogo fica de fora.
+/*
+!/.gitignore
+!/.gitattributes
+!/mods/
+
+# cópias de arquivos do jogo e do save, usadas para desfazer os mods
+/mods/menu_mods/originais/
+*.original
+*.exe
+*.dll
+*.xbe
+*.db
+
+# cópia de teste do jogo e sobras
+/mods/teste/
+__pycache__/
+*.log

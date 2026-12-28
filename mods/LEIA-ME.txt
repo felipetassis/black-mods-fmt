@@ -1,0 +1,21 @@
+﻿MODS DO BLACK
+
+menu_mods
+  O menu MODS do jogo: WEAPON SKIN, ONE SHOT KILL, GRENADE RAIN,
+  ENEMY COUNT, INFINITE AMMO, NO RECOIL, JUMP (pulo no Espaço,
+  com pulo duplo em DOUBLE), SPRINT (corrida no Shift), FIRE RATE
+  (tiro mais rápido), ALL WEAPONS (as teclas de trocar de arma passam
+  por todas as armas do jogo), HEALTH (vida infinita ou por morte),
+  X-RAY (inimigos aparecem através das paredes), NO CLIP (voar e
+  atravessar tudo: Shift acelera, Espaço sobe, B para e retoma o voo) e
+  SPIDER (segurar Z lança uma teia: ON puxa, SWING balança; soltar Z
+  mantém o embalo e o Espaço salta).
+  Já está instalado. Feche o jogo antes de usar os comandos.
+  Instalar:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py"
+  Desfazer:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py" desfazer
+
+armas_prateadas
+  Liberou as armas prateadas no save. Já foi usado, não precisa rodar de novo.
+
+Não apague "originais", "BLACK.exe.original" nem "Perfil.original":
+são as cópias usadas para voltar ao jogo original.
