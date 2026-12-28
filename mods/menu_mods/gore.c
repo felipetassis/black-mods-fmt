@@ -1,0 +1,620 @@
+/* GORE: sangue nos inimigos atingidos e, em FULL, membros arrancados.
+   build_web.py compila este arquivo em gore.bin, e menu_mods.py põe o resultado dentro do BLACK.exe.
+   Arrancar um membro é só desenho: os ossos dele são encolhidos até a junta quando o corpo é desenhado, e o
+   corpo é desenhado outra vez, na posição do pedaço que voa, com todos os outros ossos encolhidos. */
+#pragma optimize("s", on)                                   /* código menor, sem repetir laços */
+#include "guest.h"
+
+void *memcpy(void *, const void *, unsigned long long);        /* o compilador chama para copiar matrizes */
+#pragma function(memcpy)
+void *memcpy(void *to, const void *from, unsigned long long n) { unsigned long long i; for (i = 0; i < n; i++) ((volatile u8 *)to)[i] = ((const u8 *)from)[i]; return to; }
+
+enum { OFF, BLOOD, FULL };
+enum { BONES = 25, JOINTS = 9, BODIES = 64, PIECES = 40, DROPS = 1100, SMALL = 128, STAINS = 224, PUFFS = 40 };
+typedef struct { float a[16]; } M;                             /* linhas: três eixos e a posição */
+typedef struct { V p, v; float r, life, floor; } Drop;
+typedef struct { V p, n, way; float r, wait, age, slow, more; int seed; } Stain;
+typedef struct { V p, v; float r, age; } Puff;
+typedef struct {
+    u32 person; int cut, seen, wet;
+    float left[JOINTS];                                        /* por quanto tempo cada corte ainda esguicha */
+    V joint[JOINTS], out[JOINTS], bone[BONES];
+    float dead;                                                /* tempo desde a morte; negativo depois da poça */
+    int shots, trunk;                                          /* tiros levados já caído no chão, e quantos no tronco */
+    int pools, hit; float shake; V push;                       /* cortes que já têm poça; osso que balança com o tiro, quanto falta e para onde */
+} Body;
+typedef struct {
+    u32 person; int joint, bones, ready, rest, pool;
+    M pose[BONES], world, turn; V mid, pos, vel, axis, along; float spin, trail;
+} Piece;
+typedef struct {
+    float clock, dt; int frame, drops, stains, puffs, pieces; u32 seed;
+    Body body[BODIES]; Piece piece[PIECES]; Drop drop[DROPS]; Stain stain[STAINS]; Puff puff[PUFFS]; M old[BONES]; int big;
+} State;
+typedef struct { int mode, pad; State *s; } Gore;
+
+#define GORE 0xDF3CD0
+#define ALLOC 0xD60B48
+#define HURT 0x7EA340
+#define BLAST 0x7CFB60
+#define BOOM 0x7D2A90
+#define GAME 0x2D45D4
+
+/* o osso de que cada osso depende, igual em todas as pessoas do jogo, e os ossos onde se corta */
+static const signed char parent[BONES] = {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 11, 12, 13, 6, 15, 2, 17, 18, 19, 2, 21, 22, 23};
+static const u8 name[JOINTS] = {0x0C, 0x18, 0x1C, 0x20, 0x24, 0x28, 0x2C, 0x30, 0x34};   /* pescoço, ombro, cotovelo, ombro, cotovelo, coxa, joelho, coxa, joelho */
+static const float wide[JOINTS] = {.062f, .068f, .046f, .068f, .046f, .088f, .060f, .088f, .060f};
+
+static float chance(State *s) { s->seed = s->seed * 1664525 + 1013904223; return (s->seed >> 8) * (1/16777216.f); }
+static float swing(State *s) { return chance(s) * 2 - 1; }
+static V any(State *s) { float x = swing(s), y = swing(s), z = swing(s); return vec(x, y, z); }
+static V row(const float *a) { return vec(a[0], a[1], a[2]); }
+static void set(float *a, V v) { a[0] = v.x; a[1] = v.y; a[2] = v.z; }
+static V rotate(const M *w, V v) { return add(add(mul(row(w->a), v.x), row(w->a+4), v.y), row(w->a+8), v.z); }
+static V place(const M *w, V v) { return add(rotate(w, v), row(w->a+12), 1); }
+static int enemy(u8 *m, u32 p) { return I(p+0xC4) == 1 && I(p+0x39C) == 1; }
+static int living(u8 *m, u32 p) { return !I(p+0x384) && F(p+0x2F0) > 0; }
+
+static State *state(u8 *m, u8 *b)
+{
+    Gore *g = (Gore *)(b + GORE);
+    if (!g->s) {
+        g->s = (*(State *(**)(void *, unsigned long long, u32, u32))(b + ALLOC))(0, sizeof(State), 0x3000, 4);
+        if (g->s) { g->s->seed = 0x5EED; g->s->clock = F(I(GAME)+0x20); }
+    }
+    return g->s;
+}
+
+static void forget(State *s, u32 p) { int i; for (i = 0; i < PIECES; i++) if (s->piece[i].person == p) s->piece[i].person = 0; }
+
+/* a ficha da pessoa; sem vaga, sai quem está há mais tempo sem aparecer */
+static Body *find(State *s, u32 p)
+{
+    Body *o = 0; int i;
+    for (i = 0; i < BODIES; i++) if (s->body[i].person == p) return &s->body[i];
+    for (i = 0; i < BODIES && !(o && !o->person); i++) if (!o || !s->body[i].person || s->body[i].seen < o->seen) o = &s->body[i];
+    if (o->person) forget(s, o->person);
+    for (i = 0; i < (int)(sizeof(Body)/4); i++) ((volatile int *)o)[i] = 0;
+    o->person = p;
+    return o;
+}
+
+/* cotovelo ou joelho de um membro que já saiu inteiro */
+static int gone(Body *o, int k) { return k && !(k & 1) && (o->cut >> (k-1) & 1); }
+
+static void spill(State *s, V p, V v, float r, float floor)
+{
+    Drop *d = &s->drop[s->drops++ % DROPS];
+    d->p = p; d->v = v; d->r = r; d->life = 1.6f; d->floor = floor;
+}
+
+static void stain(State *s, V p, V n, V way, float r, float wait, float slow)
+{
+    Stain *t; int i;
+    if (r >= .045f && slow <= 1) for (i = SMALL; i < STAINS; i++) {            /* marca quase em cima de outra: a primeira cresce */
+        t = &s->stain[i];
+        if (t->r > 0 && t->slow <= 1 && dot(t->n, n) > .9f && size(add(t->p, p, -1)) < .5f*t->r + .04f) { t->more = most(t->more, least(.24f - t->r, r*.25f)); return; }
+    }
+    t = &s->stain[r < .045f ? s->stains % SMALL : SMALL + s->big++ % (STAINS - SMALL)];      /* os pingos não apagam as manchas grandes */
+    s->stains++; t->more = 0;
+    t->p = add(p, n, .012f + .012f*chance(s)); t->n = n; t->way = way; t->r = r; t->wait = wait; t->age = 0; t->slow = slow; t->seed = s->seed >> 8;
+}
+
+/* poça no chão embaixo de p; perto de outra, faz aquela crescer */
+static void puddle(State *s, Guest *c, u8 *m, u8 *b, V p, float r, float slow)
+{
+    V hit, n; int i;
+    if (!ray(c, m, b, vec(p.x, p.y + .3f, p.z), vec(p.x, p.y - 2.5f, p.z), &hit, &n) || n.y < .6f) return;
+    for (i = SMALL; i < STAINS; i++) {
+        Stain *t = &s->stain[i];
+        if (t->r > 0 && t->slow > 1 && size(add(t->p, hit, -1)) < .35f) { t->more = least(.95f - t->r, t->more + r*.22f); return; }
+    }
+    stain(s, hit, n, vec(0, 0, 0), r, 0, slow);
+}
+
+/* sangue saindo de um ponto: jato para onde a bala ia, respingo de volta, névoa e marcas na parede e no chão */
+static void burst(State *s, Guest *c, u8 *m, u8 *b, V p, V dir, float force)
+{
+    V hit, n; float low = p.y - 3; int i, k = (int)(46*force);
+    if (ray(c, m, b, add(p, dir, -.15f), vec(p.x, p.y - 4, p.z), &hit, &n)) low = hit.y;
+    for (i = 0; i < k; i++) {
+        float back = i % 4 ? 1.f : -.45f, fast = 1.5f + 6*chance(s)*chance(s);
+        V v = add(mul(dir, back*fast), any(s), .28f*fast + .5f); v.y += .4f + 1.4f*chance(s);
+        spill(s, add(p, any(s), .03f), v, .0045f + .010f*chance(s)*chance(s), low);
+    }
+    for (i = 0; i < 2; i++) {
+        Puff *f = &s->puff[s->puffs++ % PUFFS];
+        f->p = p; f->v = add(mul(dir, i ? 1.9f : -.6f), any(s), .25f); f->r = (.10f + .07f*chance(s)) * least(1.3f, .6f + .4f*force); f->age = 0;
+    }
+    k = force > .9f ? 5 : 1;
+    for (i = 0; i < k; i++) {
+        V to = unit(add(dir, any(s), .30f)); to.y -= .12f*i;
+        if (ray(c, m, b, p, add(p, to, 5), &hit, &n)) {
+            float far = size(add(hit, p, -1));
+            stain(s, hit, n, to, (.055f + .12f*chance(s)) * (1.25f - far*.12f), far / 11, .08f);
+        }
+    }
+}
+
+static int under(int bone, int joint) { while (bone >= 0 && bone != joint) bone = parent[bone]; return bone == joint; }
+
+/* em qual das nove juntas cortar para arrancar a parte que começa no osso "at"; -1 é o tronco */
+static int joint(u8 *m, Body *o, int at)
+{
+    u32 ids = I(o->person + 0x320); int k, cut = -1;
+    for (k = 0; ids && k < JOINTS; k++) { int j = (int)I(ids + name[k]); if (j > 0 && j < BONES && under(at, j) && (cut < 0 || under(j, (int)I(ids + name[cut])))) cut = k; }
+    return cut;
+}
+
+/* a junta da parte mais próxima do ponto */
+static int nearest(u8 *m, Body *o, V p)
+{
+    float best = .32f; int i, at = -1;
+    for (i = 1; i < BONES; i++) {
+        V a = o->bone[parent[i]], d = add(o->bone[i], a, -1); float len = dot(d, d), t = len > 1e-6f ? dot(add(p, a, -1), d) / len : 0, far;
+        t = most(0, least(i == 16 ? 2.2f : 1, t));             /* a cabeça passa do último osso */
+        far = size(add(add(a, d, t), p, -1)); if (far < best) { best = far; at = parent[i]; }
+    }
+    return at < 0 ? -1 : joint(m, o, at);
+}
+
+static void sever(State *s, Guest *c, u8 *m, u8 *b, Body *o, int k, V dir, float force)
+{
+    u32 ids = I(o->person + 0x320); Piece *q; int i, j, bones = 0;
+    if (k < 0 || !ids || (o->cut >> k & 1)) return;
+    j = (int)I(ids + name[k]);
+    if (j <= 0 || j >= BONES) return;
+    for (i = 0; i < BONES; i++) if (under(i, j)) bones |= 1 << i;
+    for (i = 0; i < JOINTS; i++) if (o->cut >> i & 1) {
+        int n = (int)I(ids + name[i]);
+        if (under(j, n)) return;                               /* a parte já saiu inteira */
+        for (n = 0; n < BONES; n++) if (under(n, (int)I(ids + name[i]))) bones &= ~(1 << n);
+    }
+    o->cut |= 1 << k; o->left[k] = 5; if (k & 1) o->left[k+1] = 0;
+    if (!o->wet) o->wet = 1;
+    q = &s->piece[s->pieces++ % PIECES];
+    q->person = o->person; q->joint = j; q->bones = bones; q->ready = 0; q->rest = 0; q->pool = 0; q->trail = 2.5f;
+    q->vel = add(mul(dir, (2.2f + 1.8f*chance(s)) * force), any(s), .8f); q->vel.y += 1.8f + 1.6f*chance(s);
+    q->axis = unit(any(s)); q->spin = 7 + 8*chance(s);
+    burst(s, c, m, b, o->joint[k], unit(add(dir, o->out[k], .7f)), 1.4f);
+}
+
+/* tiro num personagem: o jogo faz o dano dele e o sangue vem depois */
+void hurt(Guest *c, u8 *m, u8 *b)
+{
+    Gore *g = (Gore *)(b + GORE); u32 p = c->ecx, at = I(c->esp+4), way = I(c->esp+8); State *s; Body *o; V hit, dir; int on;
+    on = (g->mode == BLOOD || g->mode == FULL) && enemy(m, p) && at && way;
+    if (on) { hit = P(at); dir = unit(P(way)); }
+    ((Fn)(b + HURT))(c, m);
+    if (!on || !(s = state(m, b))) return;
+    o = find(s, p);
+    /* chumbos do mesmo tiro dividem o sangue, para não encher a tela de uma vez */
+    burst(s, c, m, b, hit, dir, o->wet == s->frame + 1 ? .3f : 1);
+    o->wet = s->frame + 1;
+    if (g->mode == FULL && !living(m, p) && o->seen && size(add(o->bone[1], hit, -1)) < 4) sever(s, c, m, b, o, nearest(m, o, hit), dir, 1);
+}
+
+/* quanto do caminho a até b passa até chegar a menos de "wide" do osso c-d; 2 quando não chega.
+   "at" é o ponto do osso e "miss" o erro da mira, de 0 a 1 */
+static float reach(V a, V b, V c, V d, float wide, V *at, float *miss)
+{
+    V u = add(b, a, -1), v = add(d, c, -1), w = add(a, c, -1); float uu = dot(u, u), uv = dot(u, v), vv = dot(v, v), uw = dot(u, w), vw = dot(v, w), k = uu*vv - uv*uv, s, t;
+    if (uu < 1e-8f) return 2;
+    s = k > 1e-6f*uu ? (uv*vw - vv*uw) / k : 0; s = most(0, least(1, s));
+    t = vv > 1e-8f ? most(0, least(1, (uv*s + vw) / vv)) : 0;
+    s = most(0, least(1, (uv*t - uw) / uu));
+    *at = add(c, v, t); w = add(add(a, u, s), *at, -1);
+    if (dot(w, w) > wide*wide) return 2;
+    *miss = size(w) / wide;
+    return most(0, s - root((wide*wide - dot(w, w)) / uu));
+}
+
+/* O jogo deixa as balas atravessarem quem já parou no chão. Aqui cada bala do jogador é comparada com os ossos
+   desses corpos: sai mais sangue a cada tiro, e o membro acertado é arrancado. */
+static void corpse(Guest *c, u8 *m, u8 *b, V from, V to, u32 who)
+{
+    Gore *g = (Gore *)(b + GORE); State *s = g->s; V dir, hit = from, at; Body *o = 0; Piece *z = 0; float best = 1.5f, more, miss, k; int i, j, bone = 0, cut, again;
+    if (!s || (g->mode != BLOOD && g->mode != FULL) || !who || I(who+0xC4) != 2) return;
+    dir = unit(add(to, from, -1)); to = add(to, dir, .25f);    /* a bala entra um pouco no chão: o corpo está encostado nele */
+    for (i = 0; i < BODIES; i++) {
+        Body *q = &s->body[i]; float near_ = 1, first = 2, wide_; V p = from; int b_ = 0;
+        if (!q->person || !q->seen || I(q->person+0x384) != 2 || !enemy(m, q->person) || size(add(q->bone[2], P(q->person+0xA0), -1)) > 4) continue;
+        wide_ = .10f * least(1, size(add(q->bone[2], from, -1)) * .04f);       /* de longe o corpo é um alvo pequeno: folga maior */
+        for (j = 2; j < BONES; j++) {
+            V a = q->bone[parent[j]], e = q->bone[j];
+            if (j == 16) e = add(e, unit(add(e, a, -1)), .14f);   /* a cabeça passa do último osso */
+            k = reach(from, to, a, e, wide_ + (j < 7 ? .26f : j == 7 || j == 11 || j == 15 || j == 16 || j == 17 || j == 21 ? .21f : .18f), &at, &miss);
+            if (k < 2 && miss < near_) { near_ = miss; first = k; p = at; b_ = j; }      /* vale o osso mais perto da mira */
+        }
+        if (first < best) { best = first; o = q; hit = p; bone = b_; }
+    }
+    for (i = 0; i < PIECES; i++) {                             /* pedaço no chão também leva tiro: pula e respinga */
+        Piece *q = &s->piece[i];
+        if (!q->person || !q->ready || q->rest < 1) continue;
+        k = reach(from, to, add(q->pos, rotate(&q->turn, q->along), -.13f), add(q->pos, rotate(&q->turn, q->along), .13f), .16f, &at, &miss);
+        if (k < best) { best = k; z = q; hit = at; }
+    }
+    if (z) {
+        burst(s, c, m, b, hit, dir, .6f);
+        z->vel = add(vec(dir.x*2.2f, 1.7f + chance(s), dir.z*2.2f), any(s), .5f); z->axis = unit(any(s)); z->spin = 9; z->rest = 0; z->trail = .5f;
+        return;
+    }
+    if (!o) return;
+    hit = add(hit, dir, -.07f); again = o->wet == s->frame + 1;
+    o->wet = s->frame + 1; if (!again) o->shots++;
+    more = least(2.4f, 1.4f + .12f*o->shots);
+    burst(s, c, m, b, hit, dir, again ? .35f : more);
+    if (again) return;
+    burst(s, c, m, b, hit, unit(add(vec(0, 1, 0), dir, -.35f)), .7f);     /* esguicho para cima */
+    puddle(s, c, m, b, hit, .24f + .08f*chance(s), 3);
+    o->hit = parent[bone]; o->shake = 1; o->push = unit(vec(dir.x, .8f, dir.z));
+    if (g->mode != FULL) return;
+    cut = joint(m, o, parent[bone]);
+    if (cut < 0 && ++o->trunk % 3 == 0) {                      /* três tiros no tronco soltam a parte inteira mais perto */
+        float near_ = 9;
+        for (i = 0; i < JOINTS; i++) { k = size(add(o->joint[i], hit, -1)); if (!(o->cut >> i & 1) && !gone(o, i) && k < near_) { near_ = k; cut = i; } }
+    }
+    sever(s, c, m, b, o, cut, dir, .8f);
+}
+
+/* O tiro do jogador é um projétil: ao nascer, e quando atravessa algo, ele procura a próxima parede. O argumento
+   +14h é a ficha dele: o ponto da parede no começo e, em +70h, a bala, que aponta para a arma e ela para o dono. */
+void shot(Guest *c, u8 *m, u8 *b)
+{
+    u32 out = I(c->esp+0x14), who = out ? I(out+0x70) : 0; V from = P(c->eax), to = P(c->ecx);
+    if (who) who = I(who+4);
+    if (who) who = I(who+0xF0);
+    ((Fn)(b + RAY))(c, m);
+    corpse(c, m, b, from, c->eax & 0xFF ? P(out) : to, who);
+}
+
+/* explosão: quem morre perto dela perde de dois a quatro pedaços */
+void blast(Guest *c, u8 *m, u8 *b)
+{
+    Gore *g = (Gore *)(b + GORE); u32 p = c->ecx, at = I(c->esp+0x10); State *s; Body *o; V from; int on, i, n;
+    on = (g->mode == BLOOD || g->mode == FULL) && enemy(m, p) && living(m, p) && at;
+    if (on) from = P(at);
+    ((Fn)(b + BLAST))(c, m);
+    if (!on || living(m, p) || !(s = state(m, b))) return;
+    o = find(s, p);
+    {
+        V mid = P(p+0xA0), dir = unit(add(add(mid, vec(0, .9f, 0), 1), from, -1));
+        burst(s, c, m, b, vec(mid.x, mid.y + 1, mid.z), dir, 1.6f);
+        if (g->mode != FULL || !o->seen || size(add(o->bone[1], mid, -1)) > 4) return;
+        n = 2 + (int)(3*chance(s));
+        for (i = 0; i < 12 && n; i++) { int k = (int)(JOINTS*chance(s)), cut = o->cut; sever(s, c, m, b, o, k, dir, 1.6f); if (o->cut != cut) n--; }
+    }
+}
+
+/* qualquer explosão: os corpos que já estavam no chão e os pedaços soltos também são atingidos */
+void boom(Guest *c, u8 *m, u8 *b)
+{
+    Gore *g = (Gore *)(b + GORE); State *s = g->s; u32 at = I(c->esp+8); float wide_ = least(5, ((float *)c)[0xF0/4] * .7f); V from; int i, n, tries;
+    if (at) from = P(at);
+    ((Fn)(b + BOOM))(c, m);
+    if (!s || !at || (g->mode != BLOOD && g->mode != FULL) || !(wide_ > .3f)) return;
+    for (i = 0; i < BODIES; i++) {
+        Body *o = &s->body[i]; V mid, d, hit, w; float far;
+        if (!o->person || !o->seen || I(o->person+0x384) != 2 || !enemy(m, o->person) || size(add(o->bone[2], P(o->person+0xA0), -1)) > 4) continue;
+        mid = vec(o->bone[2].x, o->bone[2].y + .25f, o->bone[2].z); d = add(mid, from, -1); far = size(d);
+        if (far > wide_ || (ray(c, m, b, vec(from.x, from.y + .35f, from.z), mid, &hit, &w) && size(add(hit, mid, -1)) > .5f)) continue;      /* longe ou atrás de uma parede */
+        d = unit(add(d, vec(0, .6f, 0), 1));
+        burst(s, c, m, b, mid, d, 1.6f); puddle(s, c, m, b, mid, .40f, 4);
+        o->hit = 2; o->shake = 1; o->push = d;
+        n = far < wide_*.5f ? 2 + (int)(2*chance(s)) : 1;
+        for (tries = 0; g->mode == FULL && tries < 12 && n; tries++) { int cut = o->cut; sever(s, c, m, b, o, (int)(JOINTS*chance(s)), d, 1.6f); if (o->cut != cut) n--; }
+    }
+    for (i = 0; i < PIECES; i++) {
+        Piece *q = &s->piece[i]; V d = add(q->pos, from, -1); float far = size(d);
+        if (!q->person || !q->ready || q->rest < 1 || far > wide_) continue;
+        q->vel = add(mul(unit(add(d, vec(0, .8f, 0), 1)), 6*(1 - .7f*far/wide_)), any(s), .8f); q->axis = unit(any(s)); q->spin = 12; q->rest = 0; q->trail = .8f;
+    }
+}
+
+static void spinning(M *t, V axis, float a)                    /* gira t em volta do eixo */
+{
+    float k = turn(a), z = wave(a); int i;
+    for (i = 0; i < 3; i++) {
+        V v = row(t->a + 4*i);
+        set(t->a + 4*i, add(add(mul(v, k), cross(axis, v), z), axis, dot(axis, v) * (1 - k)));
+    }
+    set(t->a, unit(row(t->a))); set(t->a+4, unit(row(t->a+4))); set(t->a+8, unit(row(t->a+8)));
+}
+
+static void fly(State *s, Guest *c, u8 *m, u8 *b, Piece *q, float dt)
+{
+    V hit, n, to; float fast;
+    if (q->trail > 0) {
+        q->trail -= dt;
+        if (chance(s) < dt*45) spill(s, q->pos, add(mul(q->vel, .5f), any(s), .7f), .004f + .007f*chance(s), q->pos.y - 3);
+    }
+    if (q->rest > 40) { if (!q->pool) { q->pool = 1; puddle(s, c, m, b, q->pos, .10f + .08f*chance(s), 6); } return; }
+    q->vel.y -= 9.8f*dt; to = add(q->pos, q->vel, dt); fast = size(q->vel);
+    if (ray(c, m, b, q->pos, add(to, unit(q->vel), .07f), &hit, &n)) {
+        float into = dot(q->vel, n);
+        if (into > 0) { n = mul(n, -1); into = -into; }
+        if (fast > 1.6f) stain(s, hit, n, q->vel, .05f + .06f*chance(s), 0, .1f);
+        q->vel = mul(add(q->vel, n, -1.32f*into), .62f); q->spin *= .5f; to = add(hit, n, .075f);
+        if (n.y > .6f) {
+            V low = rotate(&q->turn, q->along); float tilt = low.y;
+            if (fast < 1.4f) { q->vel = mul(q->vel, .5f); q->rest++; q->spin = 0; }
+            /* deitar no chão em vez de parar em pé */
+            if (tilt > .05f || tilt < -.05f) spinning(&q->turn, unit(cross(low, vec(0, 1, 0))), least(.25f, dt*7) * (tilt > 0 ? -1 : 1));
+        }
+    }
+    q->pos = to;
+    if (q->spin > .1f) spinning(&q->turn, q->axis, q->spin*dt);
+}
+
+/* um quadro de física; o jogo chama uma vez por pessoa, e só a primeira do quadro conta */
+void tick(Guest *c, u8 *m, u8 *b)
+{
+    Gore *g = (Gore *)(b + GORE); State *s = g->s; float now = F(I(GAME)+0x20), dt; int i, k;
+    if (!s || now == s->clock) return;
+    dt = now - s->clock; s->clock = now;
+    if (dt < 0 || dt > 2 || (g->mode != BLOOD && g->mode != FULL)) {       /* outra fase, ou desligado: tudo limpo */
+        for (i = 0; i < BODIES; i++) s->body[i].person = 0;
+        for (i = 0; i < PIECES; i++) s->piece[i].person = 0;
+        for (i = 0; i < DROPS; i++) s->drop[i].life = 0;
+        for (i = 0; i < STAINS; i++) s->stain[i].r = 0;
+        for (i = 0; i < PUFFS; i++) s->puff[i].r = 0;
+        return;
+    }
+    dt = least(dt, .05f); s->dt = dt; s->frame++;
+    for (i = 0; i < DROPS; i++) {
+        Drop *d = &s->drop[i];
+        if (d->life <= 0) continue;
+        d->life -= dt; d->v.y -= 9.8f*dt; d->p = add(d->p, d->v, dt);
+        if (d->p.y < d->floor) {
+            d->life = 0;
+            if (chance(s) < .16f) stain(s, vec(d->p.x, d->floor, d->p.z), vec(0, 1, 0), d->v, .010f + d->r*2.2f, 0, .06f);
+        }
+    }
+    for (i = 0; i < STAINS; i++) if (s->stain[i].r > 0) { if (s->stain[i].wait > 0) s->stain[i].wait -= dt; else { float up = least(s->stain[i].more, dt*.20f); s->stain[i].age += dt; s->stain[i].r += up; s->stain[i].more -= up; } }
+    for (i = 0; i < PUFFS; i++) if (s->puff[i].r > 0) { Puff *f = &s->puff[i]; f->age += dt; f->v = mul(f->v, 1 - 3*dt); f->p = add(f->p, f->v, dt); if (f->age > .5f) f->r = 0; }
+    for (i = 0; i < BODIES; i++) {
+        Body *o = &s->body[i]; u32 p = o->person;
+        if (!p) continue;
+        if (!enemy(m, p)) { o->person = 0; forget(s, p); continue; }
+        if (living(m, p)) {                                    /* o jogo reaproveita as fichas: gente nova nasce inteira */
+            if (o->cut) forget(s, p);
+            o->cut = 0; o->dead = 0; o->shots = o->trunk = o->pools = 0; o->shake = 0; continue;
+        }
+        if (o->wet && o->dead >= 0 && (o->dead += dt) > 1.5f) {     /* a poça embaixo do corpo */
+            o->dead = -1;
+            puddle(s, c, m, b, o->seen ? o->bone[2] : P(p+0xA0), .48f + .27f*chance(s), 9);
+        }
+        if (o->shake > 0) o->shake -= dt*3.6f;
+        if (I(p+0x384) == 2 && o->seen) for (k = 0; k < JOINTS; k++) if ((o->cut & ~o->pools) >> k & 1) {      /* cada corte faz a sua poça */
+            o->pools |= 1 << k; if (!gone(o, k)) puddle(s, c, m, b, o->joint[k], .20f + .14f*chance(s), 7);
+        }
+        for (k = 0; k < JOINTS; k++) if (o->left[k] > 0) {
+            float beat = most(0, wave(o->left[k]*8.5f)), power = o->left[k] * .2f;
+            o->left[k] -= dt;
+            if (s->frame - o->seen < 4 && chance(s) < beat*dt*110)
+                spill(s, o->joint[k], add(add(mul(o->out[k], 2.4f*power*beat + .4f), any(s), .35f), vec(0, 1, 0), 1.1f*power), .005f + .008f*chance(s), P(p+0xA0).y - .1f);
+        }
+    }
+    for (i = 0; i < PIECES; i++) if (s->piece[i].person && s->piece[i].ready) fly(s, c, m, b, &s->piece[i], dt);
+}
+
+/* ---- desenho dos personagens ---- */
+
+/* um osso encolhido leva os vértices dele todos para a junta */
+static void shrink(float *a, V to) { set(a, vec(0, 0, 0)); set(a+4, vec(0, 0, 0)); set(a+8, vec(0, 0, 0)); set(a+12, to); }
+
+static void capture(Piece *q, float **bone, const M *w)
+{
+    V sum = vec(0, 0, 0), end = sum; float far = 0; int i, n = 0; V top = row(bone[q->joint] + 12);
+    for (i = 0; i < BONES; i++) {
+        int k; for (k = 0; k < 16; k++) q->pose[i].a[k] = bone[i][k];
+        if (q->bones >> i & 1) { V at = row(bone[i]+12); float d = size(add(at, top, -1)); sum = add(sum, at, 1); n++; if (d >= far) { far = d; end = at; } }
+    }
+    q->world = *w; q->mid = place(w, mul(sum, 1.f/n));
+    if (far < .05f) { q->mid.y += .10f; q->along = unit(rotate(w, row(bone[q->joint]))); } else q->along = unit(rotate(w, add(end, top, -1)));
+    q->pos = q->mid;
+    for (i = 0; i < 16; i++) q->turn.a[i] = i % 5 ? 0.f : 1.f;
+    q->ready = 1;
+}
+
+/* leva a matriz w, do momento do corte, para onde o pedaço está agora */
+static void carry(const Piece *q, const M *w, float *to)
+{
+    int i;
+    for (i = 0; i < 3; i++) set(to + 4*i, rotate(&q->turn, row(w->a + 4*i)));
+    set(to+12, add(rotate(&q->turn, add(row(w->a+12), q->mid, -1)), q->pos, 1));
+}
+
+/* o tiro levanta a parte atingida, que cai de volta: gira os ossos dela em volta da junta */
+static void flop(Body *o, float **bone, const M *w)
+{
+    int i, at = o->hit > 0 ? o->hit : 1, tip = at; V top = row(bone[at]+12), limb, axis, push = vec(dot(row(w->a), o->push), dot(row(w->a+4), o->push), dot(row(w->a+8), o->push)); float far = 0;
+    for (i = 1; i < BONES; i++) if (under(i, at)) { float d = size(add(row(bone[i]+12), top, -1)); if (d > far) { far = d; tip = i; } }
+    limb = add(row(bone[tip]+12), top, -1); axis = unit(cross(limb, push));
+    if (dot(axis, axis) < .5f) return;
+    far = wave(o->shake * 3.1415927f) * (at < 7 ? .10f : .38f);
+    for (i = 1; i < BONES; i++) if (under(i, at)) {            /* o osso 0 usa a matriz do 1 */
+        V d = add(row(bone[i]+12), top, -1); float k = turn(far), z = wave(far);
+        spinning((M *)bone[i], axis, far);
+        set(bone[i]+12, add(top, add(add(mul(d, k), cross(axis, d), z), axis, dot(axis, d) * (1 - k)), 1));
+    }
+}
+
+void model(Guest *c, u8 *m, u8 *b, Fn original)
+{
+    Gore *g = (Gore *)(b + GORE); State *s = g->s; unsigned long long save[0x2A], after[0x2A]; u32 sp = c->esp, arg[6], own, p, mat, pose, map; int i, k, n, wrote, cuts, shook; M *old, w; float *bone[BONES]; Body *o; u32 ids;
+
+    own = I(sp+0x14); mat = I(sp+0xC);
+    if ((g->mode != BLOOD && g->mode != FULL) || own < 0x80000000 || !mat || C(mat) < 5 || C(mat) > 7) { original(c, m); return; }
+    p = own - 0x2C8;
+    if (I(p) - 0x28C000 >= 0x1000 || !enemy(m, p) || !(ids = I(p+0x320)) || !(s = state(m, b))) { original(c, m); return; }
+    pose = I(mat+8); map = I(mat+0xC); n = C(mat+0x18);
+    if (!pose || !map || n < BONES || n > 60) { original(c, m); return; }
+    /* o osso 0 não tem matriz: na tabela do jogo ele vale -1, e aqui fica com a do osso 1 */
+    for (i = 0; i < BONES; i++) { u32 at = I(map + 4*(i ? i : 1)); if (at > 200) { original(c, m); return; } bone[i] = (float *)(m + pose + 64*at); }
+    for (i = 0; i < 16; i++) w.a[i] = F(I(sp+8) + 4*i);
+
+    o = find(s, p); o->seen = s->frame; old = s->old;
+    cuts = g->mode == FULL && o->cut && !living(m, p); shook = o->shake > 0 && I(p+0x384) == 2;
+    if (cuts || shook) for (i = 0; i < BONES; i++) old[i] = *(M *)bone[i];
+    if (shook) flop(o, bone, &w);
+    for (i = 0; i < BONES; i++) o->bone[i] = place(&w, row(bone[i]+12));
+    for (k = 0; k < JOINTS; k++) {
+        int j = (int)I(ids + name[k]);
+        if (j > 0 && j < BONES) { o->joint[k] = o->bone[j]; o->out[k] = unit(add(o->bone[j], o->bone[parent[j]], -1)); }
+    }
+    if (!cuts) {
+        original(c, m);
+        if (shook) for (i = 0; i < BONES; i++) *(M *)bone[i] = old[i];
+        return;
+    }
+
+    for (i = 0; i < 6; i++) arg[i] = I(sp + 4*i);
+    for (i = 0; i < PIECES; i++) if (s->piece[i].person == p && !s->piece[i].ready) capture(&s->piece[i], bone, &w);
+    keep(save, c);
+    for (k = 0; k < JOINTS; k++) if ((o->cut >> k & 1) && !gone(o, k)) {
+        int j = (int)I(ids + name[k]); V top = row(bone[j] + 12);
+        for (i = 0; i < BONES; i++) if (under(i, j)) shrink(bone[i], top);
+    }
+    original(c, m);
+    keep(after, c);
+    for (wrote = 0; wrote < PIECES; wrote++) {
+        Piece *q = &s->piece[wrote];
+        if (q->person != p || !q->ready) continue;
+        for (i = 0; i < BONES; i++) if (q->bones >> i & 1) for (k = 0; k < 16; k++) bone[i][k] = q->pose[i].a[k]; else shrink(bone[i], row(q->pose[q->joint].a + 12));
+        /* as partes que já tinham saído encolhem na junta delas, não na deste pedaço */
+        for (i = 0; i < BONES; i++) if (!(q->bones >> i & 1) && under(i, q->joint)) { int j = i; while (!(q->bones >> parent[j] & 1)) j = parent[j]; shrink(bone[i], row(q->pose[j].a + 12)); }
+        carry(q, &q->world, &F(arg[2]));
+        keep(c, save); for (i = 0; i < 6; i++) I(sp + 4*i) = arg[i];
+        original(c, m);
+    }
+    for (i = 0; i < BONES; i++) *(M *)bone[i] = old[i];
+    for (i = 0; i < 16; i++) F(arg[2] + 4*i) = w.a[i];
+    keep(c, after);
+}
+
+/* ---- desenho do sangue ---- */
+/* O jogo guarda a cor como transparência, azul, verde e vermelho, e o efeito dos rastros a deixa umas três vezes
+   mais clara: 15 aparece na tela como um vermelho escuro. */
+static u32 red(float a, float light) { return ((u32)(255 * most(0, least(1, a))) << 24) | ((u32)(.7f*light) << 16) | ((u32)(.7f*light) << 8) | (u32)(15*light + .5f); }
+enum { BONE = 0xFF212E37, MARROW = 0xFF10181F, FLESH = 0x90020214 };
+
+static void quad(Pen *q, V a, V b, V c, V d, u32 ca, u32 cb, u32 cc, u32 cd)
+{
+    Dot *o = (Dot *)(q->m + q->at) + q->n;
+    o[0].p = a; o[0].color = ca; o[1].p = b; o[1].color = cb; o[2].p = c; o[2].color = cc; o[3].p = d; o[3].color = cd;
+    q->n += 4; if (q->n >= 128) flush(q);
+}
+
+/* contorno que se fecha sozinho: ondas largas e finas somadas */
+static float lobe(float a, int seed)
+{
+    float s = (seed & 1023) * .61f;
+    return .42f*wave(2*a + s) + .30f*wave(3*a + s*1.7f) + .20f*wave(5*a + s*2.3f) + .14f*wave(9*a + s*3.1f) + .08f*wave(14*a + s*.7f);
+}
+
+/* mancha no plano dos vetores x e y: miolo, faixa escura onde o sangue junta e borda fina que some; n é par */
+static void blot(Pen *q, V p, V x, V y, float r, int n, float rough, int seed, float soft, u32 in, u32 mid, u32 out)
+{
+    V a[3], b[3], one = p, two = p; int i;
+    for (i = 0; i <= n; i++) {
+        float g = i * 6.2831853f / n, k = r * (1 + rough*lobe(i == n ? 0 : g, seed)); V d = add(mul(x, turn(g)), y, wave(g));
+        b[0] = add(p, d, k*(1 - 2.2f*soft)); b[1] = add(p, d, k*(1 - soft)); b[2] = add(p, d, k);
+        if (i) { quad(q, a[0], a[1], b[1], b[0], in, mid, mid, in); quad(q, a[1], a[2], b[2], b[1], mid, out, out, mid); }
+        if (i && !(i & 1)) quad(q, p, two, one, b[0], in, in, in, in);
+        two = one; one = b[0]; a[0] = b[0]; a[1] = b[1]; a[2] = b[2];
+    }
+}
+
+/* pingo pequeno: seis lados, esticado em x */
+static void dot6(Pen *q, V p, V x, V y, float r, float longer, u32 k)
+{
+    V e[7]; int i;
+    for (i = 0; i < 7; i++) e[i] = add(add(p, x, turn(i*1.0471976f)*r*longer), y, wave(i*1.0471976f)*r);
+    for (i = 0; i < 6; i += 2) quad(q, p, e[i], e[i+1], e[i+2], k, k, k, k);
+}
+
+static float noise(int n) { float a = 43758.547f * wave((n & 0xFFFF) * 12.9898f); return a - (int)a < 0 ? a - (int)a + 1 : a - (int)a; }
+
+void paint(Guest *c, u8 *m, u8 *b)
+{
+    Gore *g = (Gore *)(b + GORE); State *s = g->s; unsigned long long save[0x2A]; Pen q; int i, k; V look, side, up;
+    if (!s || (g->mode != BLOOD && g->mode != FULL)) return;
+    keep(save, c);
+    q.c = c; q.m = m; q.b = b; q.n = 0; q.sp = c->esp; q.at = c->esi + 0x13F0; q.eye = P(I(GAME)+0x130);
+    look = P(I(GAME)+0x120);
+    c->eax = 0; c->esp = q.sp - 0x100; I(c->esp) = 0x16B1A5; ((Fn)(b + TEXTURE))(c, m);
+    I(0x56E95C) = 0x303;
+    if (!I(0x56F03C)) { u32 n = I(0x56EF20); I(0x56F1E0 + 4*n) = 0x3F; I(0x56EF20) = n + 1; I(0x56F03C) = 1; }
+
+    for (i = 0; i < STAINS; i++) {
+        Stain *t = &s->stain[i]; V x, y, d = add(t->p, q.eye, -1); float r, a = .95f, far = size(d), slant; float dry = 1 - .42f*least(1, t->age * .025f); int fine, fresh, pool = t->slow > 1;
+        if (t->r <= 0 || t->wait > 0 || far > 45 || (far > 3 && dot(d, look) < 0)) continue;
+        /* x segue o caminho do sangue sobre a superfície: tiro de raspão deixa marca comprida */
+        x = add(unit(t->way), t->n, -dot(unit(t->way), t->n)); slant = pool ? 0 : size(x);
+        x = slant > .05f ? unit(x) : unit(cross(t->n, t->n.y > .7f || t->n.y < -.7f ? vec(1, 0, 0) : vec(0, 1, 0))); y = cross(x, t->n);
+        r = t->r * root(least(1, .08f + t->age / t->slow)); fine = far < 12; fresh = i < SMALL || (s->big - 1 - (i - SMALL)) % (STAINS - SMALL) < 32;      /* respingos finos só nas marcas mais novas */
+        if (t->r < .045f) { dot6(&q, t->p, x, y, r, 1 + .8f*slant, red(a, .8f*dry)); continue; }
+        if (pool) {
+            blot(&q, t->p, x, y, r, fine ? 36 : 16, .30f, t->seed, .06f, red(.97f, .62f*dry), red(.95f, .45f*dry), red(0, .4f*dry));
+            if (fine) {                                        /* brilho de molhado, do lado de quem olha */
+                V back = unit(add(mul(d, -1), t->n, dot(d, t->n)));
+                blot(&q, add(add(t->p, back, r*.30f), t->n, .002f), cross(back, t->n), back, r*.26f, 16, .35f, t->seed + 5, .42f, red(.34f*(2.4f*dry - 1.4f), 1.6f*dry), red(.12f*(2.4f*dry - 1.4f), 1.3f*dry), red(0, dry));
+            }
+            continue;
+        }
+        blot(&q, t->p, mul(x, 1 + .8f*slant), y, r*.74f, !fine ? 8 : fresh ? 28 : 14, .52f, t->seed, .07f, red(a, .82f*dry), red(a, .66f*dry), red(0, .6f*dry));
+        if (!fine || !fresh) continue;
+        for (k = 0; k < 11; k++) {                             /* raios finos saindo do centro */
+            float w = 6.2831853f*noise(t->seed + k*17), lean = turn(w), z = noise(t->seed + k*31), len = r * (.75f + .85f*z*z) * (1 + slant*(lean > 0 ? .9f*lean : .4f*lean));
+            V o = add(mul(x, lean), y, wave(w)), e = mul(cross(o, t->n), r*(.10f + .10f*noise(t->seed + k*7))), tip = add(t->p, o, len);
+            quad(&q, add(add(t->p, o, r*.42f), e, 1), add(add(t->p, o, r*.42f), e, -1), add(tip, e, -.10f), add(tip, e, .10f), red(a, .74f*dry), red(a, .74f*dry), red(.9f, .72f*dry), red(.9f, .72f*dry));
+            if (k & 1) dot6(&q, add(t->p, o, len*(1.05f + .35f*z)), o, unit(e), r*(.022f + .034f*noise(t->seed + k*13)), 2.0f, red(a, .74f*dry));
+        }
+        for (k = 0; k < 20; k++) {                             /* respingos: muitos pequenos, poucos grandes, mais para a frente */
+            float w = 6.2831853f*noise(t->seed + k*41), z = noise(t->seed + k*53), far_ = noise(t->seed + k*61), e = r * (.95f + 2.1f*far_*far_); V o = add(mul(x, turn(w)*(1 + slant) + slant*.8f), y, wave(w));
+            dot6(&q, add(t->p, o, e), unit(o), cross(unit(o), t->n), r*(.014f + .060f*z*z*z), 1 + slant, red(a, .8f*dry));
+        }
+        if (t->n.y < .5f && t->n.y > -.5f && t->r > .07f) for (k = 0; k < 3; k++) {     /* na parede o sangue escorre, com uma gota na ponta */
+            V down = unit(add(vec(0, -1, 0), t->n, t->n.y)), across = cross(down, t->n), top, end;
+            float w = r * 1.1f * (noise(t->seed + k*71) - .5f), wide_ = .0022f + .0030f*noise(t->seed + k*73), len = r * (.7f + 2.6f*noise(t->seed + k*79)) * (1 - 1/(1 + t->age*(.25f + .3f*noise(t->seed + k*83))));
+            top = add(t->p, across, w); end = add(top, down, r*.45f + len);
+            quad(&q, add(top, across, wide_*1.7f), add(top, across, -wide_*1.7f), add(end, across, -wide_*.7f), add(end, across, wide_*.7f), red(a, .78f*dry), red(a, .78f*dry), red(.9f, .74f*dry), red(.9f, .74f*dry));
+            dot6(&q, end, down, across, wide_*1.35f, 1.9f, red(a, .8f*dry));
+        }
+    }
+    for (i = 0; i < DROPS; i++) {                              /* gotas esticadas no sentido em que voam */
+        Drop *d = &s->drop[i]; V way, e, tail; float len, r;
+        if (d->life <= 0) continue;
+        r = most(d->r, size(add(d->p, q.eye, -1)) * .0008f); way = unit(d->v); len = most(r*1.5f, least(.16f, size(d->v)*.020f));
+        e = mul(unit(cross(way, add(d->p, q.eye, -1))), r); tail = add(d->p, way, -len);
+        quad(&q, add(d->p, way, r), add(d->p, e, 1), tail, add(d->p, e, -1), red(.95f, 1.2f), red(.92f, 1), red(.30f, .9f), red(.92f, 1));
+    }
+    side = unit(cross(look, vec(0, 1, 0))); up = cross(side, look);
+    if (g->mode == FULL) for (i = 0; i < BODIES; i++) {        /* a carne nos cortes do corpo */
+        Body *o = &s->body[i]; u32 p = o->person;
+        if (!p || !o->cut || s->frame - o->seen > 2) continue;
+        for (k = 0; k < JOINTS; k++) if (o->cut >> k & 1) {
+            V x, y, at = add(o->joint[k], o->out[k], .012f);
+            if (gone(o, k)) continue;
+            x = unit(cross(o->out[k], add(look, up, .3f))); y = cross(x, o->out[k]);
+            blot(&q, at, x, y, wide[k], 16, .16f, k*7 + i, .16f, red(1, 1.35f), red(1, .8f), red(.9f, .5f));
+            blot(&q, add(at, o->out[k], .010f), x, y, wide[k]*.32f, 10, .12f, k + i, .22f, MARROW, BONE, FLESH);
+        }
+    }
+    if (g->mode == FULL) for (i = 0; i < PIECES; i++) {        /* e no pedaço que voou */
+        Piece *z = &s->piece[i]; V at, x, y, d; int n;
+        if (!z->person || !z->ready) continue;
+        at = add(place(&z->world, row(z->pose[z->joint].a + 12)), z->mid, -1); d = unit(rotate(&z->turn, mul(z->along, -1))); at = add(rotate(&z->turn, at), z->pos, 1);
+        x = unit(cross(d, add(look, up, .3f))); y = cross(x, d);
+        for (n = 0; n < JOINTS - 1 && (int)I(I(z->person+0x320) + name[n]) != z->joint; n++) ;
+        blot(&q, add(at, d, .012f), x, y, wide[n], 16, .16f, i*5, .16f, red(1, 1.35f), red(1, .8f), red(.9f, .5f));
+        blot(&q, add(at, d, .022f), x, y, wide[n]*.32f, 10, .12f, i, .22f, MARROW, BONE, FLESH);
+    }
+    for (i = 0; i < PUFFS; i++) {
+        Puff *f = &s->puff[i]; float t = f->age * 2;
+        if (f->r > 0) blot(&q, f->p, side, up, f->r * (.6f + 1.9f*root(t)), 16, .38f, i*13, .40f, red(.42f*(1 - t), 1.7f), red(.20f*(1 - t), 1.6f), red(0, 1.5f));
+    }
+    flush(&q);
+    keep(c, save);
+}

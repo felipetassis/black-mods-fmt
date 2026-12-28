@@ -30,7 +30,12 @@ Usado por instalar.py. Põe tudo numa seção nova do programa, a .skin:
 - NO CLIP: em ON, o jogador voa para onde mira e atravessa tudo, sem gravidade. Shift acelera, Espaço
   sobe e B para ou retoma o voo. Usa o modo sem colisão que o jogo já tem para as cenas prontas;
 - SPIDER: segurar Z lança uma teia até a parede da mira. Em ON, ela puxa o jogador; em SWING, vira uma
-  corda e ele balança. Soltar Z mantém o embalo e o Espaço salta. As contas e o desenho ficam em web.c.
+  corda e ele balança. Soltar Z mantém o embalo e o Espaço salta. As contas e o desenho ficam em web.c;
+- GORE: em BLOOD, os inimigos atingidos soltam jatos de sangue, que marca paredes e chão. Em FULL, o tiro
+  que mata também arranca a parte atingida (cabeça, braço ou perna), e a explosão arranca várias. O jogo
+  desenha o corpo sem os ossos do pedaço e mais uma vez só com eles, onde o pedaço está. Fica em gore.c.
+  As balas do jogo ignoram quem já parou no chão; o mod compara cada bala com esses corpos, que também sangram
+  e perdem membros. As explosões também passam por eles.
 Os endereços valem só para esta versão do jogo.
 """
 import struct
@@ -68,6 +73,7 @@ FLYING = SHOT + 92       # 1 enquanto o jogador voa
 BODY = SHOT + 96         # distância entre o jogador e o corpo físico dele (16 bytes)
 WEB = SHOT + 112         # spider; o resto do estado da teia vem em seguida, como em web.c
 FLIGHT = WEB + 4         # 1 no ar depois de soltar a teia
+GORE = SHOT + 208        # gore; em +8 fica o endereço da memória que gore.c pede ao Windows
 # opção, nome no menu, nome no black.toml, onde fica, valores
 OPTIONS = (
     (0x19, b'ONE SHOT KILL', b'one_shot_kill', SHOT, (b'OFF', b'ON', b'BLAST')),
@@ -83,6 +89,7 @@ OPTIONS = (
     (0x23, b'X-RAY', b'x_ray', RAY, (b'OFF', b'ON')),
     (0x24, b'NO CLIP', b'no_clip', CLIP, (b'OFF', b'ON')),
     (0x25, b'SPIDER', b'spider', WEB, (b'OFF', b'ON', b'SWING')),
+    (0x26, b'GORE', b'gore', GORE, (b'OFF', b'BLOOD', b'FULL')),
 )
 
 
@@ -360,31 +367,38 @@ def add_menu(data, skins):
     k = code().r('8B05', ENEMIES).x('FFC8 83F801').j('77', 'out').r('E9', twin.a).at('out')
     spawn = k.r('E9', 0x140709B00).done()
 
+    # web.c e gore.c já compilados, cada um com a tabela de desempilhamento dele
+    rows = []
+    def native(name, parts):
+        blob = (Path(__file__).resolve().parent / name).read_bytes(); *start, funcs = struct.unpack_from('<%dI' % (parts+1), blob); p = 4*parts+4
+        table = [struct.unpack_from('<3I', blob, p+12*i) for i in range(funcs)]; base = add(blob[p+12*funcs:]); sec.extend(b'\0' * (-len(sec) % 16))
+        for u in {u for _, _, u in table if sec[base-N+u] & 0x20}:
+            q = base-N+u+4+2*((sec[base-N+u+2]+1) & ~1); struct.pack_into('<3I', sec, q, *(x+base-B for x in struct.unpack_from('<3I', sec, q)))
+        rows.extend(tuple(x+base-B for x in row) for row in table)
+        return [base+x for x in start]
+    step, sketch = native('web.bin', 2); tick, blood, hurt, blast, body, shot, burst = native('gore.bin', 7)
+
     # raio x: rcx = registradores do Xbox, rdx = memória do Xbox; o 5º argumento é um pedaço do dono do modelo
     model = code().x('56574883EC38').r('E9', 0x14063ca56).done()
     k = code().x('4531C0').r('833D', RAY, '01').j('75', 'set').x('8B4110 8B440214 85C0').j('79', 'set')
     k = k.x('2DC8020000 448B0C02 4181E900C02800 4181F900100000').j('73', 'set')
     k = k.x('448B8C02C4000000 4183F902').j('74', 'player').x('4183F901').j('75', 'set').x('83BC029C03000001').j('75', 'set')
     k = k.x('83BC028403000000').j('75', 'set').x('41FFC0').j('EB', 'set').at('player').x('41B802000000').at('set')
-    draw = k.r('448905', OWNER).x('4883EC28').r('E8', model).r('C705', OWNER, '00000000').x('4883C428 C3'); draw.done()
+    draw = k.r('448905', OWNER).x('4883EC28').r('4C8D05', B).r('4C8D0D', model).r('E8', body).r('C705', OWNER, '00000000').x('4883C428 C3'); draw.done()
     # a marca vai num campo da ficha do desenho que só a limpeza de tela usa
     ticket = code().x('0F11442468').r('8B05', OWNER).x('89442468').r('E9', 0x1400E1EA7).done()
     reader = code().x('418B4528').r('8905', DRAWN).x('41837D1000').r('E9', 0x1400E3396).done()
     k = code().r('F20F1005', 0x140BF4E20).r('833D', DRAWN, '01').j('72', 'out').r('F20F1005', deep).j('74', 'out')
     depth = k.r('F20F1005', near).at('out').r('E9', 0x1400CCF2F).done()
 
-    # teia: o código de web.c, já compilado, com a tabela de desempilhamento dele
-    blob = (Path(__file__).resolve().parent / 'web.bin').read_bytes(); step, sketch, funcs = struct.unpack_from('<3I', blob)
-    table = [struct.unpack_from('<3I', blob, 12+12*i) for i in range(funcs)]; web = add(blob[12+12*funcs:]); sec += b'\0' * (-len(sec) % 16)
-    for u in {u for _, _, u in table if sec[web-N+u] & 0x20}:
-        p = web-N+u+4+2*((sec[web-N+u+2]+1) & ~1); struct.pack_into('<3I', sec, p, *(x+web-B for x in struct.unpack_from('<3I', sec, p)))
     # o desenho entra no fim dos rastros das balas, antes de o jogo desfazer os ajustes deles
-    k = code().x('56 57 4883EC28 4889CE 4889D7').r('4C8D05', B).r('E8', web+sketch).x('4889F1 4889FA 4883C428 5F 5E')
+    k = code().x('56 57 4883EC28 4889CE 4889D7').r('4C8D05', B).r('E8', blood).x('4889F1 4889FA').r('4C8D05', B).r('E8', sketch).x('4889F1 4889FA 4883C428 5F 5E')
     thread = k.r('E9', 0x1403F8C70); thread.done()
+    wounds = [code().r('4C8D05', B).r('E9', x).done() for x in (hurt, blast, shot, burst)]
 
     # sem colisão, só com o controle normal do jogador, que fica em +4F0h (os outros são de cenas e armas fixas)
     # rsi = registradores do Xbox, rdi = memória, ebx = pessoa, ebp = controle dela
-    k = code().x('53 55 56 57 4883EC48 4889CE 4889D7 8B5E04 83BC1FC400000002').jn('0F85', 'orig')
+    k = code().x('53 55 56 57 4883EC48 4889CE 4889D7').r('4C8D05', B).r('E8', tick).x('4889F1 4889FA 8B5E04 83BC1FC400000002').jn('0F85', 'orig')
     k = k.r('833D', CLIP, '01').j('74', 'on').r('C705', LANDED, '00000000').jn('E9', 'stop').at('on')
     k = k.x('B942000000').r('FF15', 0x140D60CF8).x('0FB7C0 C1E80F 89C1').r('8705', KEY_B).x('39C1').j('76', 'same').r('8335', LANDED, '01').at('same')
     k = k.r('833D', LANDED, '00').jn('0F85', 'stop').x('83BC1F8403000000').jn('0F85', 'stop')
@@ -408,12 +422,16 @@ def add_menu(data, skins):
     k = k.x('8B442F20 89442428 C7442F2000000000 4889F1 4889FA').r('E8', 0x14080ea70).x('8B442428 89442F20').j('EB', 'end')
     k = k.at('stop').r('833D', FLYING, '00').j('74', 'orig').r('C705', FLYING, '00000000')
     k = k.x('8B841F24030000 8D8BF0040000 39C8').j('75', 'orig').x('C6841FA703000000 C6841FA303000001')
-    ghost = k.at('orig').x('4889F1 4889FA').r('4C8D05', B).r('E8', web+step).at('end').x('4883C448 5F 5E 5D 5B C3'); ghost.done()
+    ghost = k.at('orig').x('4889F1 4889FA').r('4C8D05', B).r('E8', step).at('end').x('4883C448 5F 5E 5D 5B C3'); ghost.done()
 
     # ligações no código original
     jump(0x14080f830, b'\xe9'+r32(0x14080f835, 0x14080ea70), ghost.a)
     put(0x140622DBC, b'\xe9'+r32(0x140622DC1, 0x1403F8C70), b'\xe9'+r32(0x140622DC1, thread.a))
     jump(0x14063ca50, '56574883EC38', draw.a)
+    jump(0x1407EB390, b'\xe9'+r32(0x1407EB395, 0x1407EA340), wounds[0])
+    jump(0x1407D01E0, b'\xe9'+r32(0x1407D01E5, 0x1407CFB60), wounds[1])
+    put(0x1407C4DEF, b'\xe8'+r32(0x1407C4DF4, 0x1407C4390), b'\xe8'+r32(0x1407C4DF4, wounds[2]))
+    jump(0x1407D32D0, b'\xe9'+r32(0x1407D32D5, 0x1407D2A90), wounds[3])
     jump(0x1400E1EA2, '0F11442468', ticket)
     jump(0x1400E3391, '41837D1000', reader)
     jump(0x1400CCF27, b'\xf2\x0f\x10\x05'+r32(0x1400CCF2F, 0x140BF4E20), depth)
@@ -468,10 +486,10 @@ def add_menu(data, skins):
     parent = next(e[o:o+12] for o in range(ro, ro+pz, 12) if struct.unpack_from('<I', e, o)[0] == 0x7EA340)
     chain = add(b'\x21\0\0\0' + parent) - B
     ent = b''.join(struct.pack('<3I', c.a-B, c.end-B, u) for c, u in ((boom, boom_info), (hit, chain), (shield, chain), (rain, rain_info), (twin, twin_info), (straight, aim_info), (leap, leap_info), (dash, leap_info), (cycle_all, arms_info), (draw, draw_info), (ghost, ghost_info), (thread, leap_info)))
-    ent += b''.join(struct.pack('<3I', *(x+web-B for x in row)) for row in table)
+    ent += b''.join(struct.pack('<3I', *row) for row in rows)
     ent = b''.join(sorted((ent[i:i+12] for i in range(0, len(ent), 12)), key=lambda x: struct.unpack_from('<I', x)[0]))
-    assert pz+len(ent) <= rs and not any(e[ro+pz:ro+pz+len(ent)]); e[ro+pz:ro+pz+len(ent)] = ent
-    struct.pack_into('<I', e, pe+24+112+28, pz+len(ent)); struct.pack_into('<I', e, h+8, pz+len(ent))
+    # a tabela original não tem sobra para tantas linhas: a cópia completa fica na .skin
+    struct.pack_into('<II', e, pe+24+112+24, add(bytes(e[ro:ro+pz])+ent)-B, pz+len(ent))
 
     # realocações das tabelas novas
     h, vs, v, rs, ro = last; dd = pe+24+112+40; rv, rz = struct.unpack_from('<II', e, dd); assert rv == v
@@ -480,8 +498,8 @@ def add_menu(data, skins):
     p = ro+rz; assert rz+len(blk) <= rs and not any(e[p:p+len(blk)]); e[p:p+len(blk)] = blk
     struct.pack_into('<I', e, dd+4, rz+len(blk)); struct.pack_into('<I', e, h+8, max(vs, rz+len(blk)))
     # nova seção
-    hd = so+40*ns; assert not any(e[hd:hd+40]) and hd+40 <= 0x400 and len(sec) <= 0x8000
+    ROOM = 0x60000; hd = so+40*ns; assert not any(e[hd:hd+40]) and hd+40 <= 0x400 and len(sec) <= ROOM
     size = len(sec); sec += b'\0' * (-len(sec) % 0x200)
     struct.pack_into('<8sIIIIIIHHI', e, hd, b'.skin', size, NV, len(sec), len(e), 0, 0, 0, 0, 0x60000020)
-    struct.pack_into('<H', e, pe+6, ns+1); struct.pack_into('<I', e, pe+24+56, NV+0x8000); struct.pack_into('<I', e, pe+24+64, 0)
+    struct.pack_into('<H', e, pe+6, ns+1); struct.pack_into('<I', e, pe+24+56, NV+ROOM); struct.pack_into('<I', e, pe+24+64, 0)
     return bytes(e+sec)

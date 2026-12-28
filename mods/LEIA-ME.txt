@@ -7,9 +7,10 @@ menu_mods
   (tiro mais rápido), ALL WEAPONS (as teclas de trocar de arma passam
   por todas as armas do jogo), HEALTH (vida infinita ou por morte),
   X-RAY (inimigos aparecem através das paredes), NO CLIP (voar e
-  atravessar tudo: Shift acelera, Espaço sobe, B para e retoma o voo) e
+  atravessar tudo: Shift acelera, Espaço sobe, B para e retoma o voo),
   SPIDER (segurar Z lança uma teia: ON puxa, SWING balança; soltar Z
-  mantém o embalo e o Espaço salta).
+  mantém o embalo e o Espaço salta) e GORE (BLOOD só sangra; FULL também
+  arranca cabeça, braços e pernas, até de quem já está no chão).
   Já está instalado. Feche o jogo antes de usar os comandos.
   Instalar:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py"
   Desfazer:  python "D:\8 - Jogos\BLACK\mods\menu_mods\instalar.py" desfazer
